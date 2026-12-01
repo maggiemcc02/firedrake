@@ -21,6 +21,7 @@ from firedrake.functionspace import FunctionSpace, TensorFunctionSpace, MixedFun
 from firedrake.ufl_expr import TestFunction, TrialFunction, derivative, action, adjoint
 from firedrake.variational_solver import (NonlinearVariationalProblem, NonlinearVariationalSolver,
                                           LinearVariationalProblem, LinearVariationalSolver)
+from firedrake import LinearEigensolver
 from firedrake.solving import solve
 from firedrake.output import VTKFile
 from firedrake.logging import RED, BLUE, GREEN
@@ -30,6 +31,9 @@ from firedrake import Constant
 from firedrake.preconditioners.pmg import PMGPC
 from firedrake.mg.utils import get_level
 from firedrake.mg.ufl_utils import refine
+
+# SLEPc tools needed 
+from slepc4py import SLEPc
 
 # try:
 #     from firedrake.mg.ufl_utils import refine
@@ -104,6 +108,8 @@ class GoalAdaptiveEigenOptions:
         represent facet residuals during error indicator computation.
         The space degree is ``degree + facet_residual_extra_degree``.
         Defaults to ``(1,)``.
+    localisation
+        Choice of localisation for error indicators.  Must be either ``"c0"`` or ``"c1"``.  Defaults to ``"c0"``.
     verbose
         If ``True`` (the default), print progress information at each
         iteration via :func:`PETSc.Sys.Print`.
@@ -122,6 +128,7 @@ class GoalAdaptiveEigenOptions:
     primal_extra_degree: tuple[int, ...] = (1,)
     cell_residual_extra_degree: tuple[int, ...] = (1,)
     facet_residual_extra_degree: tuple[int, ...] = (1,)
+    localisation: str = "c0"
     nev: int = 5 # default number of eigenpairs requested from each eigensolve. 
 
     # mult_tol: float = 0.01 # Maggie addition - tolerance for computing cluster size.
@@ -657,6 +664,8 @@ class GoalAdaptiveFoldedEigenSolver(SteadyGoalAdaptiveSolver, OptionsManager):
         The tolerance used to compute a cluster size.
     imag_tol
         Tolerance for throwing out imaginary part of eigenvalue and error
+    alignment_tol
+        Tolerance for checking alignment of enriched solution with coarse solution
     can_interp
         Can the finite element space use interpolation?
     solver_parameters
@@ -681,6 +690,7 @@ class GoalAdaptiveFoldedEigenSolver(SteadyGoalAdaptiveSolver, OptionsManager):
         diameter: float = 0.0, # the cell diameter
         mult_tol: float = 1e-2, # default tol for cluster size is 0.01
         imag_tol: float = 1.0e-12, # defualt tol for throwing out imgainary part is 1e-12
+        alignment_tol: float = 0.5, # default tol for alignment check - refine is enriched clusrer captures less than half of the coarse eigenfunctions L2 norm
         can_interp: bool = True,
         solver_parameters: dict | None = None,
         options_prefix: str | None = None,
@@ -712,6 +722,7 @@ class GoalAdaptiveFoldedEigenSolver(SteadyGoalAdaptiveSolver, OptionsManager):
         self.diameter = diameter
         self.mult_tol = mult_tol
         self.imag_tol = imag_tol
+        self.alignment_tol = alignment_tol
         self.can_interp = can_interp
         self._lam_h = None
         self._u_h = None
@@ -792,6 +803,10 @@ class GoalAdaptiveFoldedEigenSolver(SteadyGoalAdaptiveSolver, OptionsManager):
             self.print(BLUE % f'The error estimate, {eta_h}, is > the cell diameter condition, {diam_cond}')
             self.print(BLUE % f'As a result, we will adapt the eigensolve')
             return True 
+
+        if not np.isfinite(eta_h):
+            warning(RED % "Eigenvalue error estimate is not finite; requesting refinement.")
+            return True
         
         # Otherwise, dont adapt
         else:
@@ -799,6 +814,7 @@ class GoalAdaptiveFoldedEigenSolver(SteadyGoalAdaptiveSolver, OptionsManager):
             self.print(BLUE % f'Double check: eta_h = {eta_h}, diameter condition = {diam_cond}')
             self.print(BLUE % f'No need to do an adaptive solve')
             return False
+        
 
     def solve(self):
         """Run the adaptive loop and return the final computed eigenpair."""
@@ -830,9 +846,7 @@ class GoalAdaptiveFoldedEigenSolver(SteadyGoalAdaptiveSolver, OptionsManager):
             initial_space.append(new_u)
         self.initial_space = tuple(initial_space) # set the initial space
 
-    ###################################################################
-    # START HERE MONDAY
-    ###################################################################
+
 
     def solve_and_estimate(self):
 
@@ -850,8 +864,9 @@ class GoalAdaptiveFoldedEigenSolver(SteadyGoalAdaptiveSolver, OptionsManager):
 
         # Add in the eigenoptions
         sp_target = dict(self.parameters) # needed change?
-        if opts.self_adjoint: # if self adjoint then tell the solver
-            sp_target.setdefault("eps_gen_hermitian", None)
+        #if opts.self_adjoint: # if self adjoint then tell the solver
+        # Always hermitian for folded operator! 
+        sp_target.setdefault("eps_gen_hermitian", None)
         sp_target["eps_target"] = self.target
 
             
@@ -862,42 +877,25 @@ class GoalAdaptiveFoldedEigenSolver(SteadyGoalAdaptiveSolver, OptionsManager):
         self._u_h = self.vecs[0]
         
 
-        # 12. Maggie change - adding in some checks for a self adjoint problem
-        if opts.self_adjoint:
-            # Make sure the eigenvalue is real (small imaginary part in complex mode)
-            if abs(self._lam_h.imag) > self.imag_tol:
-                print(RED % f"Warning: computed folded eigenvalue has nontrivial imaginary part: {self._lam_h}")
-                print(RED % f"We will take the real part")
-                warning("Self-adjoint eigenproblem has complex eigenvalue with nontrivial imaginary part. We take its real part")
-                self._lam_h = self._lam_h.real
-            elif (abs(self._lam_h.imag) > 0 and abs(self._lam_h.imag) < self.imag_tol):
-                print(RED % f"Warning: computed folded eigenvalue has a small imaginary part: {self._lam_h}")
-                print(RED % f"We will take the real part")
-                warning("Self-adjoint eigenproblem has complex eigenvalue with small imaginary part. We take its real part")
-                self._lam_h = self._lam_h.real
+        # Some checks for a self adjoint problem
+        # Make sure the eigenvalue is real (small imaginary part in complex mode)
+        if abs(self._lam_h.imag) > self.imag_tol:
+            print(RED % f"Warning: computed folded eigenvalue has nontrivial imaginary part: {self._lam_h}")
+            print(RED % f"We will take the real part")
+            warning("Self-adjoint eigenproblem has complex eigenvalue with nontrivial imaginary part. We take its real part")
+            self._lam_h = self._lam_h.real
+        elif (abs(self._lam_h.imag) > 0 and abs(self._lam_h.imag) < self.imag_tol):
+            print(RED % f"Warning: computed folded eigenvalue has a small imaginary part: {self._lam_h}")
+            print(RED % f"We will take the real part")
+            warning("Self-adjoint eigenproblem has complex eigenvalue with small imaginary part. We take its real part")
+            self._lam_h = self._lam_h.real
 
-        # 13 Maggie change - I think this shoukd be the extra primal degree? 
-        # Pablo had: 
-        # Solve at degree p + dual_extra_degree (enriched primal)
-        # high_problem = _reconstruct_eig_degree(problem, opts.dual_extra_degree) # Might need to change for mixed spaces
-
+       
         # Set enriched problem
         high_problem = _reconstruct_eig_degree(problem, opts.primal_extra_degree)
 
 
-        # 14. Maggie change - Set uh's as initial guesses for the enriched solve
-        enriched_guesses = []
-        # if can_interp:
-        #     for lower_eigfunc in self.vecs:
-        #         lower_eigfunc_interp = Function(high_problem.output_space).interpolate(lower_eigfunc)
-        #         enriched_guesses.append(lower_eigfunc_interp)
-        #     enriched_guesses = tuple(enriched_guesses)
-        # else:
-        #     for lower_eigfunc in self.vecs:
-        #         lower_eigfunc_interp = Function(high_problem.output_space).project(lower_eigfunc)
-        #         enriched_guesses.append(lower_eigfunc_interp)
-        #     enriched_guesses = tuple(enriched_guesses)
-
+        # Set uh's as initial guesses for the enriched solve
         enriched_guesses = []
 
         for lower_eigfunc in self.vecs:
@@ -926,7 +924,7 @@ class GoalAdaptiveFoldedEigenSolver(SteadyGoalAdaptiveSolver, OptionsManager):
         self.print(BLUE % f'{"Computed eigenvalue of interest is:":40s}{self._lam_h:15.12f}')
 
         
-        # 15. Maggie Change - checking cluster size for each solve and taking enriched multiplicity (should be better)
+        # Checking cluster size for each solve and taking enriched multiplicity (should be better)
 
         # Check multiplicity based on lower degree solve
         mult_lower = 1
@@ -949,35 +947,24 @@ class GoalAdaptiveFoldedEigenSolver(SteadyGoalAdaptiveSolver, OptionsManager):
         
         # 16. Maggie change - L2 or m_form matching??? matching instead of Pablo/Joe's match best (phase/sign alignement)
         self.print("Matching eigenfunctions with L2 projection ...")
-        self._u_p = match_best(self._u_h, self.enriched_cluster, self.mult, high_problem.output_space, self.m_form)
+        self._u_p, self.alignment = match_best(self._u_h, self.enriched_cluster, self.mult, high_problem.output_space, self.m_form)
 
 
-        # 17. Maggie change - check the size of the aligned enriched vector - if it seems to be zero vector, adapt.
+        # Check the size of the aligned enriched vector - if it seems to be zero vector, adapt.
         check_nrm = m_norm(self._u_p, self.m_form)
         self.check_up = False
         if check_nrm < 1e-12:
             print(RED % f'Since the L2 aligned enriched vector is small (in norm) we may want to adapt!!')
             self.check_up = True
+        elif not np.isfinite(self.alignment) or self.alignment < self.alignment_tol:
+            print(RED % f'Since the L2 aligned enriched vector is not well aligned with the coarse vector we may want to adapt!!')
+            self.check_up = True
 
 
-        if opts.self_adjoint: # if self adjoint we dont need to dual problem
-            self._z_h = self._u_h
-            self._z_p = self._u_p
-
-
-        # 18. Maggie change - folded problem is self adjoint so we dont need the adjoint/dual/
-        # else: # if not need adjoint problem # Maggie never touched this because folded operator is self adjoint
-            # # Adjoint eigenproblem at degree p
-            # adj_problem = _make_adjoint_eig_problem(problem)
-            # self.print(f"Solving adjoint eigenproblem (dofs: {adj_problem.output_space.dim()}) ...")
-            # lamz, zs = _solve_eigs(adj_problem, opts.nev, sp_target)
-            # _, self._z_h = match_best(self._u_h, zs, lamz)
-
-            # # Adjoint at degree p + dual_extra_degree
-            # adj_high = _reconstruct_eig_degree(adj_problem, opts.dual_extra_degree)
-            # self.print(f"Solving enriched adjoint eigenproblem (dofs: {adj_high.output_space.dim()}) ...")
-            # lamzp, zsp = _solve_eigs(adj_high, opts.nev, sp_target)
-            # _, self._z_p = match_best(self._u_h, zsp, lamzp)
+        # if opts.self_adjoint: # if self adjoint we dont need to dual problem
+        # Folded problems are hermitian, not dual problem needed
+        self._z_h = self._u_h
+        self._z_p = self._u_p
 
         # 19. Maggie change - Making z_err a function so we can split it later. Pablo had it as a ufl
         self._z_err = Function(self._z_p.function_space())
@@ -985,12 +972,6 @@ class GoalAdaptiveFoldedEigenSolver(SteadyGoalAdaptiveSolver, OptionsManager):
             self._z_err.interpolate(self._z_p - self._z_h)
         else:
             self._z_err.project(self._z_p - self._z_h)
-        # self._z_err = Function(self._z_p.function_space())
-        # self._z_err.interpolate(self._z_p - self._z_h) 
-        # Dubugging - try something different
-        #self._z_err = Function(self._z_p.function_space())
-        #Ih_zp = Function(self._z_h.function_space()).interpolate(self._z_p)
-        #self._z_err.interpolate(self._z_p - Ih_zp)
 
 
         # Compute the errors
@@ -1003,156 +984,67 @@ class GoalAdaptiveFoldedEigenSolver(SteadyGoalAdaptiveSolver, OptionsManager):
     def _estimate_eigenvalue_error(self):
 
         """Compute global error estimate for the eigenvalue (Larson–Bengzon formula)."""
-        from firedrake.assemble import assemble
 
-
+        # Slice what we need from the solver state
         u_h, u_p = self._u_h, self._u_p
         z_h, z_p = self._z_h, self._z_p
         lam_h = self._lam_h
         A = self.problem._original_A
         M = self.problem._original_M
 
-        # ------------------------------------------------------------
-        # DEBUGGING: CHECK DISCRETE EIGENRELATIONS
-        # ------------------------------------------------------------
 
-        # raw_up = self.vecs_p[0]
+        # Update - z_err is the function up-uh, so we can use that for the remainder term
+        e = u_p - u_h # ufl version 
+        e_sigma = self._z_err # function version 
 
-        # raw_cross_res = (
-        #     assemble(replace_both_args(A, u_h, raw_up))
-        #     - self._lam_p * assemble(replace_both_args(M, u_h, raw_up))
-        # )
-
-        # matched_cross_res = (
-        #     assemble(replace_both_args(A, u_h, u_p))
-        #     - self._lam_p * assemble(replace_both_args(M, u_h, u_p))
-        # )
-
-        # low_self_res = (
-        #     assemble(replace_both_args(A, u_h, u_h))
-        #     - self._lam_h * assemble(replace_both_args(M, u_h, u_h))
-        # )
-
-        # print(RED % (
-        #     "\nEIGENRELATION DEBUG\n"
-        #     f"RAW CROSS EIG RES     = {raw_cross_res}\n"
-        #     f"MATCHED CROSS EIG RES = {matched_cross_res}\n"
-        #     f"LOW SELF RES          = {low_self_res}\n"
-        # ))
-
-        # 20. Maggie change - m_norm in error
-        # ISSUE - For mixed spaces and inner product do I need to interpolate e_sigma???!! Interpolation not reliable !!??
-        # But needed for mixed function buisness to work??
-
-        # Low-order primal representative in the base space
-        # phi_h = Function(u_h.function_space())
-        # phi_h.interpolate(u_p) # Will interpolation always work? We may need to project.
-        # # if self.can_interp:
-        # #     phi_h.interpolate(u_p)
-        # # else:
-        # #     phi_h.project(u_p)
-        # # MAGGIE RECENT CHANG 
-        # # e = u_p - phi_h     # primal enrichment error (UFL expression)
-        # e = u_p - u_h
-        # # e_sigma = u_p - u_h # for the remainder term
-        # e_sigma = Function(u_p.function_space()).interpolate(u_p - u_h) 
-
-        # UPDATE - CANNOT ALWAYS INTERPOLATE
-        e = u_p - u_h
-        if self.can_interp:
-            e_sigma = Function(u_p.function_space()).interpolate(u_p - u_h)
-        else:
-            e_sigma = Function(u_p.function_space()).project(u_p - u_h)
-
-            
+        # if self.options.self_adjoint: # Always self adjoint!
+        sigma_h = 0.5 * m_norm(e_sigma, self.m_form)**2
+        # Umberto did some clean up here -> multiply by lam_h after assembly (avoid recompilation)
+        # rhs is the primal reisudal
+        primal_residual = (assemble(replace_both_args(A, u_h, e)) - lam_h * assemble(replace_both_args(M, u_h, e)))
 
 
 
-        if self.options.self_adjoint:
-            #sigma_h = 0.5 * float(assemble(inner(e_sigma, e_sigma) * dx))
-            sigma_h = 0.5 * m_norm(e_sigma, self.m_form)**2
-            # SHIM 3 (U.Z.): assemble the two pieces separately (identical by
-            # linearity).  In the original, the scalar lam_h is baked into the
-            # form as a literal, so every new eigenvalue changes the form
-            # signature and forces a full TSFC/PyOP2 kernel compilation
-            # (~0.75 s) per estimate; split, both forms hit the kernel cache.
-            rhs = (assemble(replace_both_args(A, u_h, e))
-                   - lam_h * assemble(replace_both_args(M, u_h, e)))
+        # Also check the solver error.
+        # Inspired by Pablo's code and by the Rannacher paper:
+        # Adaptive FEA of nonlinear problems: Balancing discretisation and iteration errors, 2012.
+        solver_error = (assemble(replace_both_args(A, u_h, u_h)) - lam_h * assemble(replace_both_args(M, u_h, u_h)))
 
-        # 21. Maggie change - folded operator problem is self-adjoint
-        # else: # Maggie never touched this because folded operator is self adjoint
-        #     e_adj = z_p - z_h
-        #     sigma_h = 0.5 * float(assemble(inner(e_sigma, e_adj) * dx))
-        #     rhs = 0.5 * (
-        #         float(assemble(replace_both_args(A, u_h, e_adj)))
-        #         - lam_h * float(assemble(replace_both_args(M, u_h, e_adj)))
-        #         + float(assemble(replace_both_args(adjoint(A), z_h, e)))
-        #         - lam_h * float(assemble(replace_both_args(M, z_h, e)))
-        #     )
+        #  Check which error dominates, warn user if its the solver.
+        if abs(solver_error) > abs(primal_residual):
+            print(RED % ("DWR: the solver error exceeds the primal residual. "
+                           "Tighten the solver tolerances."))
+            warning(RED % ("DWR: the solver error exceeds the primal residual. "
+                           "Tighten the solver tolerances."))
 
+        # Signed error so that we can correct our eigenvalue
+        # Note, that I have added rhs.real to account for the dual problem.
+        # (dual residual) = conj(primal residual)
+        # Thus, 1/2(dual + primal) = real(primal)
+        # So this is a combined error estimate!
+        denom = 1.0 - sigma_h
+        self.signed_error = (primal_residual.real)/denom if abs(denom) > 1e-14 else float("nan")
 
         
-        # a bunch of checks:
-        # m_hh = assemble(replace_both_args(M, u_h, u_h))
-        # m_pp = assemble(replace_both_args(M, u_p, u_p))
-        # m_hp = assemble(replace_both_args(M, u_h, u_p))
-        # self.print(BLUE % f"m(u_h, u_h) = {m_hh}")
-        # self.print(BLUE % f"m(u_p, u_p) = {m_pp}")
-        # self.print(BLUE % f"m(u_h, u_p) = {m_hp}")
-        # self.print(BLUE % f'top of estimate = {rhs}')
-        # self.print(BLUE % f'bottom of estimate = {1.0 - sigma_h}')
+        # Do I want to include the solver error in the final estimate? 
+        # This is equivalent to taking test function 0 = uh-uh in the primal/dual residual.
+        # By Galerkin orthogonality, this is a valid choice. 
+        # I just wonder if we care
+        # self.signed_error =  ((primal_residual + solver_error).real)/denom if abs(denom) > 1e-14 else float("nan")
 
 
 
-        # 22. Maggie change - signed error so that we can correct our eigenvalue
-        denom = 1.0 - sigma_h
-        self.signed_error = rhs/denom if abs(denom) > 1e-14 else float("nan")
 
-        # # Debugging
-        # discrete_gap = self._lam_p - self._lam_h
-        # gap_defect = self.signed_error - discrete_gap
-        # gap_defect_rel = abs(gap_defect) / max(abs(discrete_gap), 1e-14)
 
-        # if gap_defect_rel > 1e-6:
-        #     print(RED % (
-        #         "\nDWR / EIGENVALUE-GAP CHECK\n"
-        #         f"DWR estimate      = {self.signed_error}\n"
-        #         f"lambda_p-lambda_h = {discrete_gap}\n"
-        #         f"difference        = {gap_defect}\n"
-        #         f"relative defect   = {gap_defect_rel:.3e}\n"
-        #     ))
-
-        # # Debugging
-        # rhs_expected = (self._lam_p - self._lam_h) * m_hp
-        # if abs(np.imag(self.signed_error)) > 1e-8:
-        #     print(RED % (
-        #         "\nCOMPLEX DWR DIAGNOSTIC\n"
-        #         f"lambda_h       = {self._lam_h}\n"
-        #         f"lambda_p       = {self._lam_p}\n"
-        #         f"m(uh, up)           = {m_hp}\n"
-        #         f"rhs            = {rhs}\n"
-        #         f"rhs_expected   = {rhs_expected}\n"
-        #         f"rhs difference = {rhs - rhs_expected}\n"
-        #         f"sigma_h        = {sigma_h}\n"
-        #         f"denom          = {denom}\n"
-        #         f"signed_error   = {self.signed_error}\n"
-        #     ))
-
-        # 23. Maggie change - Check if complex and how complex
+        # Check if complex and how complex - shouldnt need 
         if abs(self.signed_error.imag) > self.imag_tol:
                 print(RED % f"Warning - Error estimate has a nontrivial imaginary part and we will take real part: {self.signed_error}")
                 warning('Self-adjoint problem has DWR estimate with nontrivial imaginary part. We took its real part')
                 self.signed_error = self.signed_error.real 
-        if (abs(self.signed_error.imag) > 0 and abs(self.signed_error.imag) < self.imag_tol):
+        if (abs(self.signed_error.imag) > 0.0 and abs(self.signed_error.imag) < self.imag_tol):
                 print(RED % f"Warning - Error estimate has a trivial imaginary part and we will take real part: {self.signed_error}")
                 warning('Self-adjoint problem has DWR estimate with a small imaginary part. We took its real part')
                 self.signed_error = self.signed_error.real 
-
-        # Check for small real part
-        # if (abs(self.signed_error.real) > 0 and abs(self.signed_error.real) < self.imag_tol):
-        #     print(RED % f"Warning - Error estimate has a trivial trivial real part: {self.signed_error}")
-        #     warning('Self-adjoint problem has DWR estimate with a small real part. We took made it zero')
-        #     self.signed_error = 0.0
 
 
 
@@ -1166,7 +1058,7 @@ class GoalAdaptiveFoldedEigenSolver(SteadyGoalAdaptiveSolver, OptionsManager):
         # If given the exact eigenvalue, compute the exact error
         eta = None
         if self.goal_exact is not None:
-            self.print('Computing exact error in eigenvalue where exact eigenvalue is given as', self.goal_exact)
+            self.print('Computing the true error in eigenvalue where exact eigenvalue is given as', self.goal_exact)
             eta = abs(self.goal_exact - lam_h)
             self.eta_vec.append(eta)
             self.print(f'{"Exact eigenvalue:":40s}{self.goal_exact: 15.12f}')
@@ -1183,14 +1075,20 @@ class GoalAdaptiveFoldedEigenSolver(SteadyGoalAdaptiveSolver, OptionsManager):
         lam_h = self._lam_h
         z_err = self._z_err
         # Residual linear form: A(u_h, v) - lam_h * M(u_h, v)
-        _, trial = A.arguments()
-        # SHIM 4 (U.Z.): wrap lam_h in a Constant -- as a raw scalar it is
-        # baked into the residual form as a literal, so every marking step
-        # (new eigenvalue) changes the form signature and forces a full
-        # TSFC/PyOP2 recompilation of the cell/facet indicator kernels
-        F_eig = replace(A, {trial: u_h}) - Constant(lam_h) * replace(M, {trial: u_h})
-        return _compute_residual_indicators(F_eig, z_err, self.options)
+        _, trial_A = A.arguments()
+        _, trial_M = M.arguments()
+        # Umberto did work here for speedup - wrap lam_h in a Constant to avoid recompilation of the residual form
+        F_eig = replace(A, {trial_A: u_h}) - Constant(lam_h) * replace(M, {trial_M: u_h})
 
+        # Checking which localisation we need
+        if self.options.localisation == "c0":
+            return _compute_c0_residual_indicators(F_eig, z_err, self.options)
+
+        if self.options.localisation == "c1":
+            return _compute_c1_residual_indicators(F_eig, z_err, self.options)
+
+        raise ValueError(f"Unknown localisation choice {self.options.localisation!r}; expected 'c0' or 'c1'.")
+        # return _compute_residual_indicators(F_eig, z_err, self.options)
 
 
 # ---------------------------------------------------------------------------
@@ -1215,7 +1113,9 @@ def as_mixed(exprs): # Not sure if Pablo uses this - Eigen code doesnt
 
 def reconstruct_degree(V, degree):
     """Reconstruct a FunctionSpace with a different polynomial degree."""
-    return V.reconstruct(element=PMGPC.reconstruct_degree(V.ufl_element(), degree))
+    # Updated Firedrake reconstruction
+    # return V.reconstruct(element=PMGPC.reconstruct_degree(V.ufl_element(), degree))
+    return V.reconstruct(degree=degree)
 
 
 def reconstruct_bcs(bcs, V):
@@ -1264,26 +1164,29 @@ def is_mixed_function(f):
 def is_mixed_space(V):
     return hasattr(V, "subspaces") and len(V.subspaces) > 1
 
+
+# I added strict = True into the zip calls to avoid silent errors if the number of subfunctions/subspaces differ.
+
 def l2_inner(u, v):
     if is_mixed_function(u):
-        return assemble(sum(inner(ui, vi) * dx for ui, vi in zip(u.subfunctions, v.subfunctions)))
+        return assemble(sum(inner(ui, vi) * dx for ui, vi in zip(u.subfunctions, v.subfunctions, strict=True)))
     else:
         return assemble(inner(u, v) * dx)
 
 def mixed_inner(u, v): # used in local indicators (seperate from m_form)
-    return sum(inner(ui, vi) for ui, vi in zip(split(u), split(v)))
+    return sum(inner(ui, vi) for ui, vi in zip(split(u), split(v), strict=True))
 
 def mixed_weighted_inner(a, b, weight, first_arg = False):
     if first_arg:
-        return sum(inner(weight * ai, bi) for ai, bi in zip(split(a), split(b)))
+        return sum(inner(weight * ai, bi) for ai, bi in zip(split(a), split(b), strict=True))
     else:
-        return sum(inner(ai, weight * bi) for ai, bi in zip(split(a), split(b)))
+        return sum(inner(ai, weight * bi) for ai, bi in zip(split(a), split(b), strict=True))
 
 # Now the user supplies the m_form
 # def m_form(u, v): # used for m-inner product (eventually user-defined)
 #     from firedrake.assemble import assemble
 #     if is_mixed_function(u):
-#         return assemble(sum(inner(ui, vi) * dx for ui, vi in zip(u.subfunctions, v.subfunctions)))
+#         return assemble(sum(inner(ui, vi) * dx for ui, vi in zip(u.subfunctions, v.subfunctions, strict=True)))
 #     else:
 #         return assemble(inner(u, v) * dx)
 
@@ -1298,11 +1201,13 @@ def m_normalize(f, m_form):
         warning("When m-normalizing the input function has a small m-norm")
         
     else:
-        if is_mixed_function(f):
-            for fi in f.subfunctions:
-                fi.assign(fi / nrm)
-        else:
-            f.assign(f / nrm)
+        # if is_mixed_function(f):
+        #     for fi in f.subfunctions:
+        #         fi.assign(fi / nrm)
+        # else:
+        #     f.assign(f / nrm)
+        for fi in f.subfunctions: # If not mixed, we get (f,) so this still works
+            fi.assign(fi / nrm)
     return f
 
 
@@ -1314,12 +1219,7 @@ def m_normalize(f, m_form):
 
 
 def match_best(target, candidates, mult, V_high, m_form):
-
-    from firedrake.assemble import assemble
-
-    # matching for a mixed problem
-    # target: Function; candidates: list[Function]; lambdas: list[...] or None
-    # mult: computed multiplicity from size of enriched cluster
+    """Compute the best match of a target function in the span of candidate functions, using a small least squares problem."""
 
     # Create the Least squares problem:
 
@@ -1328,7 +1228,6 @@ def match_best(target, candidates, mult, V_high, m_form):
     for i in range(mult):
         for j in range(mult):
             K[i, j] = l2_inner(candidates[j], candidates[i]) # l2_inner should take care of mixed spaces
-
 
     # Assemble the F vector
     F = np.zeros((mult, 1), dtype=complex)
@@ -1344,10 +1243,15 @@ def match_best(target, candidates, mult, V_high, m_form):
         basis_coeff = complex(X[i, 0])
         chosen_enriched.assign(chosen_enriched + basis_coeff * candidate)
 
+    # Check the alignment before normalisation
+    # How good was my least squares fit?
+    target_sq = l2_inner(target, target).real
+    projected_sq = l2_inner(chosen_enriched, chosen_enriched).real
+    alignment = np.sqrt(max(0.0, projected_sq) / target_sq)
+
     # normalize chosen enriched result w.r.t mass inner product
-    #print('Normalizing the least squares solution ...')
     chosen_enriched.assign(m_normalize(chosen_enriched, m_form))
-    return chosen_enriched
+    return chosen_enriched, alignment
 
 
 def _solve_eigs(problem, nev, solver_parameters, m_form, guess_space = (), can_interp = True):
@@ -1369,29 +1273,9 @@ def _solve_eigs(problem, nev, solver_parameters, m_form, guess_space = (), can_i
         ``min(nconv, nev)``.
     """
     # Set solver
-    from firedrake import LinearEigensolver
     es = LinearEigensolver(problem, n_evals=nev, solver_parameters=solver_parameters)
 
-
-    #print(f"Received {len(guess_space)} Firedrake initial guesses")
-    # 26. Maggie change - Set initial guess space (could be over adapted meshes or over outer z loop)
-    # initial_vecs = []
-    # for guess in guess_space:
-    #     # Accounting for potential restricted spaces:
-    #     if problem.restrict:
-    #         slepc_guess = Function(problem.restricted_space).interpolate(guess)
-    #     else:
-    #         slepc_guess = guess
-    #     with slepc_guess.dat.vec_ro as v:
-    #         initial_vecs.append(v.copy())
-    # if initial_vecs:
-    #     #print("Calling EPS.setInitialSpace ...")
-    #     es.es.setInitialSpace(initial_vecs)
-    # else:
-    #     print("No initial space supplied: cold eigensolve")
-
-
-    # UPDATE - CANT ALWAYS INTERP
+    # Setv initial guesses
     initial_vecs = []
     for guess in guess_space:
         # Accounting for potential restricted spaces:
@@ -1408,17 +1292,39 @@ def _solve_eigs(problem, nev, solver_parameters, m_form, guess_space = (), can_i
         with slepc_guess.dat.vec_ro as v:
             initial_vecs.append(v.copy())
     if initial_vecs:
-        #print("Calling EPS.setInitialSpace ...")
         es.es.setInitialSpace(initial_vecs)
     else:
         print("No initial space supplied: cold eigensolve")
 
     # Solve
     nconv = es.solve()
-    lams, vecs = [], []
 
-    #  27. Maggie change - m normalize instead of l2 normalize
+
+    # Check the residual of the first eigenpair
+    residual_norm = es.es.computeError(0, SLEPc.EPS.ErrorType.ABSOLUTE)
+    PETSc.Sys.Print(f"First eigenpair residual norm: {residual_norm:.3e}")
+
+
+
+    #  Collect eigenvalues and eigenfunctions.  
     # In complex mode, whole eigenfunction lives in [0] 
+
+
+    # Chat suggested this addition to avoid interpolation that eigenfunction(i) does in a restricted space. 
+    # I am dubious on whether this is needed.
+    # lams, vecs = [], []
+    # if problem.restrict and not can_interp: # we need avoid interpolation thaty eigenfunction(i) does.
+    #     v_restricted = Function(problem.restricted_space)
+    #     with v_restricted.dat.vec_ro as x:
+    #         for i in range(min(nconv, nev)):
+    #             es.es.getEigenvector(i, x)
+    #     v = Function(problem.output_space)
+    #     v.project(v_restricted)
+    # else: # we are all good
+    #     for i in range(min(nconv, nev)):
+    #         v, _ = es.eigenfunction(i)
+    
+    lams, vecs = [], [] # previous code, ignoring chat
     for i in range(min(nconv, nev)):
         lams.append(es.eigenvalue(i))
         v, _ = es.eigenfunction(i)
@@ -1443,25 +1349,44 @@ def _reconstruct_eig_degree(problem, extra_degree):
     V = u.function_space()
 
 
-    # 28. Maggie change - build enriched space subspace by subspace where the user specifies the degree addition per subspace
-    #print('Building enriched space ...')
-    if is_mixed_space(V): # check if mixed space
-        high_spaces = []
-        meshes = V.mesh()
-        if len(extra_degree) != len(V.subspaces): # check if user gave a degree per subspace
-            raise ValueError(f"extra degrees for enriched space must contain one entry per subspace: expected {len(V.subspaces)} received {len(extra_degree)}.")
-        for i, V_i in enumerate(V.subspaces): # create enriched subspaces
-            #print('Raising subspace number', i+1, 'by degree', extra_degree[i])
-            mesh_i = meshes[i]
-            element_i = V_i.ufl_element()
-            degree_i = element_i.degree()
-            degree_plus_i = extra_degree[i]
-            high_element_i = PMGPC.reconstruct_degree(element_i, degree_i + degree_plus_i)
-            high_spaces.append(FunctionSpace(mesh_i, high_element_i))
-        V_high = MixedFunctionSpace(high_spaces) # create full enriched space
-    else: # Pablo's reconstruction for non-mixed problems
+    # Old code for reconstruction (summer code)
+    # if is_mixed_space(V): # check if mixed space
+    #     high_spaces = []
+    #     meshes = V.mesh()
+    #     if len(extra_degree) != len(V.subspaces): # check if user gave a degree per subspace
+    #         raise ValueError(f"extra degrees for enriched space must contain one entry per subspace: expected {len(V.subspaces)} received {len(extra_degree)}.")
+    #     for i, V_i in enumerate(V.subspaces): # create enriched subspaces
+    #         #print('Raising subspace number', i+1, 'by degree', extra_degree[i])
+    #         mesh_i = meshes[i]
+    #         element_i = V_i.ufl_element()
+    #         degree_i = element_i.degree()
+    #         degree_plus_i = extra_degree[i]
+    #         high_element_i = PMGPC.reconstruct_degree(element_i, degree_i + degree_plus_i)
+    #         high_spaces.append(FunctionSpace(mesh_i, high_element_i))
+    #     V_high = MixedFunctionSpace(high_spaces) # create full enriched space
+    # else: # Pablo's reconstruction for non-mixed problems
+    #     high_degree = V.ufl_element().degree() + extra_degree[0]
+    #     V_high = reconstruct_degree(V, high_degree)
+
+    # Apparently (chat hunt) reconstruct could do mixed spaces in one go, but given only one degree for each space
+    # Now, sicne August 2026, you can pass it a tuple, so we can avoid the for loop and just pass the tuple of degrees to reconstruct.
+
+    if is_mixed_space(V):
+
+        # Check if user gave a degree per subspace
+        spaces = V.subspaces
+        if len(extra_degree) != len(spaces): 
+                raise ValueError(f"extra degrees for enriched space must contain one entry per subspace: expected {len(spaces)} received {len(extra_degree)}.")
+        
+        # Create a tuple of the new degrees for each subspace
+        new_degrees = tuple(V_i.ufl_element().degree() + extra_degree[i] for i, V_i in enumerate(spaces))
+        V_high = reconstruct_degree(V, new_degrees)
+
+    else: # Non mixed reconstruction
         high_degree = V.ufl_element().degree() + extra_degree[0]
         V_high = reconstruct_degree(V, high_degree)
+
+
 
 
     # New trial and test
@@ -1478,23 +1403,13 @@ def _reconstruct_eig_degree(problem, extra_degree):
                               bc_shift=problem.bc_shift, restrict=problem.restrict)
 
 
-# Maggie left this alone because folded problem is self adjoint
-# def _make_adjoint_eig_problem(problem):
-#     """Return the adjoint of a :class:`~.LinearEigenproblem`.
-
-#     For a self-adjoint problem this is identical to the primal.
-#     """
-#     from firedrake import LinearEigenproblem
-#     A_adj = adjoint(problem._original_A)
-#     return LinearEigenproblem(A_adj, problem._original_M,
-#                               bcs=problem._original_bcs,
-#                               bc_shift=problem.bc_shift, restrict=problem.restrict)
 
 
+# C0 Localisation of the error estimate (cell-wise indicators) via bubble/cone projections
+#############################################################################################
 
 
-
-def _compute_residual_indicators(F, z_err, options):
+def _compute_c0_residual_indicators(F, z_err, options):
     """Compute DG0 cell-wise error indicators via bubble/cone projections.
 
     This implements the primal-residual indicator
@@ -1521,7 +1436,7 @@ def _compute_residual_indicators(F, z_err, options):
     Function
         DG0 Function of absolute-value cell indicators.
     """
-    from firedrake.assemble import assemble
+
 
     # Setup
     v, = F.arguments()
@@ -1666,6 +1581,185 @@ def _compute_residual_indicators(F, z_err, options):
     with eta_cell.dat.vec as evec:
         evec.abs()
     return eta_cell
+
+
+# C1 Localisation of the error estimate (cell-wise indicators) via bubble/cone projections
+#############################################################################################
+
+
+def _compute_c1_residual_indicators(F, z_err, options):
+    """Compute DG0 cell-wise error indicators via bubble/cone projections.
+
+    This implements the primal-residual indicator
+
+    .. math::
+
+        \\eta_K = \\int_K R_{\\text{cell}} \\cdot z_{\\text{err}}\\,\\mathrm{d}x
+                  + \\int_{\\partial K} R_{\\text{facet}} \\cdot z_{\\text{err}}\\,\\mathrm{d}s
+
+    for the residual form ``F`` against the dual error ``z_err``.
+
+    Parameters
+    ----------
+    F
+        Residual as a linear form (test function as its sole argument).
+    z_err
+        Dual error representative ``z_p - z_h`` (UFL expression or Function).
+    options
+        :class:`GoalAdaptiveEigenOptions` (or subclass) instance for degree
+        parameters and solver parameters.
+
+    Returns
+    -------
+    Function
+        DG0 Function of absolute-value cell indicators.
+    """
+
+
+    # Setup
+    v, = F.arguments()
+    V = v.function_space()
+    mesh = V.mesh().unique()
+    dim = mesh.topological_dimension
+    cell = mesh.ufl_cell()
+    variant = "integral"
+
+
+    # Bubble functions
+    B = FunctionSpace(mesh, "B", dim+1, variant=variant)
+    bubbles = Function(B).assign(1)
+
+    
+    
+    # 29. Maggie change - accounting for mixed spaces when forming the DG spaces
+    # Old code:
+    # degree = V.ufl_element().degree()
+    # cell_residual_degree = degree + options.cell_residual_extra_degree
+    # if V.value_shape == ():
+    #     DG = FunctionSpace(mesh, "DG", cell_residual_degree, variant=variant)
+    # else:
+    #     DG = TensorFunctionSpace(mesh, "DG", cell_residual_degree, variant=variant, shape=V.value_shape)
+    # New code:
+    # If a mixed problem, we
+    # Take the degree of each subspace and adds to it a user-supplied amount (user must specify addition per subspace, defualt is 1)
+    # If not mixed, we use Pablo's previous code
+
+    if is_mixed_space(V):
+        DG_spaces = []
+        # check to make sure the user gave us enough extra degrees
+        if len(options.cell_residual_extra_degree) != len(V.subspaces):
+            raise ValueError(f"cell_residual_extra_degree must contain one entry per subspace: expected {len(V.subspaces)} received {len(options.cell_residual_extra_degree)}.")
+        for i, Vi in enumerate(V.subspaces): # iterate over the subspaces
+            degree_i = Vi.ufl_element().degree() # Take subspace degree
+            cell_residual_degree_i = degree_i + options.cell_residual_extra_degree[i] # Add user-supplied additional degree for cell residual
+            # Form the DG subspaces
+            if Vi.value_shape == (): 
+                DG_spaces.append(FunctionSpace(mesh, "DG", cell_residual_degree_i, variant=variant))
+            else: # inherit the shape of Vi (ex: if a vector space)
+                DG_spaces.append(TensorFunctionSpace(mesh, "DG", cell_residual_degree_i, variant=variant, shape=Vi.value_shape))
+        # Form the DG space 
+        DG = MixedFunctionSpace(DG_spaces)
+    # If not a mixed space use Pablo's old code
+    elif V.value_shape == ():
+        degree = V.ufl_element().degree()
+        cell_residual_degree = degree + options.cell_residual_extra_degree[0] # for non-mixed space, the extra degree is just a tuple (d,)
+        DG = FunctionSpace(mesh, "DG", cell_residual_degree, variant=variant)
+    else:
+        degree = V.ufl_element().degree()
+        cell_residual_degree = degree + options.cell_residual_extra_degree[0]
+        DG = TensorFunctionSpace(mesh, "DG", cell_residual_degree, variant=variant, shape=V.value_shape)
+                
+
+    uc = TrialFunction(DG)
+    vc = TestFunction(DG)
+
+    # 30. Maggie change - accounting for mixed space in construction of cell residual problem
+    # mixed_weighted_inner multiplies bubbles by every vi in split(vc)
+    if is_mixed_space(DG):
+        ac = mixed_weighted_inner(uc, vc, bubbles) * dx
+    else: # Pablo's code
+        ac = inner(uc, bubbles * vc) * dx
+    
+
+    # Solve the cell problem
+    Lc = residual(F, bubbles*vc)
+    Rcell = Function(DG)
+    solve(ac == Lc, Rcell, solver_parameters=options.sp_cell)
+
+    FB = FunctionSpace(mesh, "FB", dim, variant=variant)
+    cones = Function(FB).assign(1)
+
+    # 31. Maggie change - analagous to the change for DG spaces (change 29)
+    if is_mixed_space(V):
+        Q_spaces = []
+        # check that we have enough extra degrees      
+        if len(options.facet_residual_extra_degree) != len(V.subspaces):
+            raise ValueError(f"facet_residual_extra_degree must contain one entry per subspace: expected {len(V.subspaces)} received {len(options.facet_residual_extra_degree)}.")
+        for i, Vi in enumerate(V.subspaces):
+            degree_i = Vi.ufl_element().degree()
+            facet_residual_degree_i = degree_i + options.facet_residual_extra_degree[i]
+            el_i = BrokenElement(FiniteElement("FB", cell=cell, degree=facet_residual_degree_i + dim, variant=variant))
+            if Vi.value_shape == ():
+                Q_spaces.append(FunctionSpace(mesh, el_i))
+            else:
+                Q_spaces.append(TensorFunctionSpace(mesh, el_i, shape=Vi.value_shape))
+        Q = MixedFunctionSpace(Q_spaces)
+    elif V.value_shape == ():
+        degree = V.ufl_element().degree()
+        facet_residual_degree = degree + options.facet_residual_extra_degree[0]
+        el = BrokenElement(FiniteElement("FB", cell=cell, degree=facet_residual_degree + dim, variant=variant))
+        Q = FunctionSpace(mesh, el)
+    else:
+        degree = V.ufl_element().degree()
+        facet_residual_degree = degree + options.facet_residual_extra_degree[0]
+        el = BrokenElement(FiniteElement("FB", cell=cell, degree=facet_residual_degree + dim, variant=variant))
+        Q = TensorFunctionSpace(mesh, el, shape=V.value_shape)
+
+    Qtest = TestFunction(Q)
+    Qtrial = TrialFunction(Q)
+
+    # 32. Maggie change - accounting for mixed spaces for facet residual problem
+    # mixed_weighted_inner(Qtrial, Qtest, 1/cones, first_arg = True) will multiply each split(Qtrial) by 1/cones
+    if is_mixed_space(V):
+            Lf = residual(F, Qtest) - mixed_inner(Rcell, Qtest)*dx
+            facet_mass = mixed_weighted_inner(Qtrial, Qtest, 1/cones, first_arg = True)
+            af = both(facet_mass) * dS + facet_mass * ds
+    else: # Pablo's code
+        Lf = residual(F, Qtest) - inner(Rcell, Qtest)*dx
+        af = both(inner(Qtrial/cones, Qtest))*dS + inner(Qtrial/cones, Qtest)*ds
+
+    # Solve the facet problem
+    Rhat = Function(Q)
+    solve(af == Lf, Rhat, solver_parameters=options.sp_facet)
+    Rfacet = Rhat/cones
+    
+    # Build cell-wise indicators
+    DG0 = FunctionSpace(mesh, "DG", degree=0)
+    test = TestFunction(DG0)
+
+    # 33. Maggie change - Computing cell-wise indicators but accounting for mixed spaces
+    # Another change based on Mixed spaces
+    # Old code:
+    # eta_cell = assemble(
+    #     inner(inner(Rcell, z_err), test)*dx
+    #     + inner(avg(inner(Rfacet, z_err)), both(test))*dS
+    #     + inner(inner(Rfacet, z_err), test)*ds
+    # )
+    if is_mixed_space(V):
+        cell_weight = mixed_inner(Rcell, z_err)
+        facet_weight = mixed_weighted_inner(Rhat, z_err, 1/cones, first_arg = True)
+
+    else:
+        cell_weight = inner(Rcell, z_err)
+        facet_weight = inner(Rfacet, z_err)
+    # Then eta is 
+    eta_cell = assemble(inner(cell_weight, test)*dx + inner(avg(facet_weight), both(test))*dS + inner(facet_weight, test)*ds )
+
+    # Return abs value array of etas 
+    with eta_cell.dat.vec as evec:
+        evec.abs()
+    return eta_cell
+
 
 
 

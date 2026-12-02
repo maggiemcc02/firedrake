@@ -15,6 +15,7 @@ from firedrake import warning
 
 from firedrake.assemble import assemble
 from firedrake import split
+from firedrake import FacetNormal, grad, dot, as_vector
 from firedrake.petsc import PETSc
 from firedrake.function import Function
 from firedrake.functionspace import FunctionSpace, TensorFunctionSpace, MixedFunctionSpace
@@ -1182,6 +1183,9 @@ def mixed_weighted_inner(a, b, weight, first_arg = False):
     else:
         return sum(inner(ai, weight * bi) for ai, bi in zip(split(a), split(b), strict=True))
 
+def full_mixed_weighted_inner(a, b, weight_a, weight_b):
+        return sum(inner(weight_a * ai, weight_b * bi) for ai, bi in zip(split(a), split(b), strict=True))
+
 # Now the user supplies the m_form
 # def m_form(u, v): # used for m-inner product (eventually user-defined)
 #     from firedrake.assemble import assemble
@@ -1452,55 +1456,55 @@ def _compute_c0_residual_indicators(F, z_err, options):
     bubbles = Function(B).assign(1)
 
     
-    
-    # 29. Maggie change - accounting for mixed spaces when forming the DG spaces
-    # Old code:
-    # degree = V.ufl_element().degree()
-    # cell_residual_degree = degree + options.cell_residual_extra_degree
-    # if V.value_shape == ():
-    #     DG = FunctionSpace(mesh, "DG", cell_residual_degree, variant=variant)
-    # else:
-    #     DG = TensorFunctionSpace(mesh, "DG", cell_residual_degree, variant=variant, shape=V.value_shape)
-    # New code:
-    # If a mixed problem, we
-    # Take the degree of each subspace and adds to it a user-supplied amount (user must specify addition per subspace, defualt is 1)
-    # If not mixed, we use Pablo's previous code
+    # FORM THE DG SPACE FOR THE CELL RESIDUAL PROBLEM
+    ##################################################
 
     if is_mixed_space(V):
-        DG_spaces = []
-        # check to make sure the user gave us enough extra degrees
-        if len(options.cell_residual_extra_degree) != len(V.subspaces):
-            raise ValueError(f"cell_residual_extra_degree must contain one entry per subspace: expected {len(V.subspaces)} received {len(options.cell_residual_extra_degree)}.")
-        for i, Vi in enumerate(V.subspaces): # iterate over the subspaces
-            degree_i = Vi.ufl_element().degree() # Take subspace degree
-            cell_residual_degree_i = degree_i + options.cell_residual_extra_degree[i] # Add user-supplied additional degree for cell residual
-            # Form the DG subspaces
-            if Vi.value_shape == (): 
-                DG_spaces.append(FunctionSpace(mesh, "DG", cell_residual_degree_i, variant=variant))
-            else: # inherit the shape of Vi (ex: if a vector space)
-                DG_spaces.append(TensorFunctionSpace(mesh, "DG", cell_residual_degree_i, variant=variant, shape=Vi.value_shape))
-        # Form the DG space 
-        DG = MixedFunctionSpace(DG_spaces)
+            DG_spaces = []
+            # check to make sure the user gave us enough extra degrees
+            if len(options.cell_residual_extra_degree) != len(V.subspaces):
+                    raise ValueError(f"cell_residual_extra_degree must contain one entry per subspace: expected {len(V.subspaces)} received {len(options.cell_residual_extra_degree)}.")
+            for i, Vi in enumerate(V.subspaces): # iterate over the subspaces
+                    degree_i = Vi.ufl_element().degree() # Take subspace degree
+                    cell_residual_degree_i = degree_i + options.cell_residual_extra_degree[i] # Add user-supplied additional degree for cell residual
+                    # Form the DG subspaces
+                    if Vi.value_shape == (): 
+                            DG_spaces.append(FunctionSpace(mesh, "DG", cell_residual_degree_i, variant=variant))
+                    else: # inherit the shape of Vi (ex: if a vector space)
+                            DG_spaces.append(TensorFunctionSpace(mesh, "DG", cell_residual_degree_i, variant=variant, shape=Vi.value_shape))
+            # Form the DG space 
+            DG = MixedFunctionSpace(DG_spaces)
+
     # If not a mixed space use Pablo's old code
     elif V.value_shape == ():
-        degree = V.ufl_element().degree()
-        cell_residual_degree = degree + options.cell_residual_extra_degree[0] # for non-mixed space, the extra degree is just a tuple (d,)
-        DG = FunctionSpace(mesh, "DG", cell_residual_degree, variant=variant)
+            # check the degree of the space and add the user-supplied extra degree for the cell residual
+            if len(options.cell_residual_extra_degree) != 1:
+                    raise ValueError(f"cell_residual_extra_degree must contain one entry for non-mixed spaces: expected 1 received {len(options.cell_residual_extra_degree)}.")
+            degree = V.ufl_element().degree()
+            cell_residual_degree = degree + options.cell_residual_extra_degree[0] # for non-mixed space, the extra degree is just a tuple (d,)
+            DG = FunctionSpace(mesh, "DG", cell_residual_degree, variant=variant)
     else:
-        degree = V.ufl_element().degree()
-        cell_residual_degree = degree + options.cell_residual_extra_degree[0]
-        DG = TensorFunctionSpace(mesh, "DG", cell_residual_degree, variant=variant, shape=V.value_shape)
+            # check the degree of the space and add the user-supplied extra degree for the cell residual
+            if len(options.cell_residual_extra_degree) != 1:
+                    raise ValueError(f"cell_residual_extra_degree must contain one entry for non-mixed spaces: expected 1 received {len(options.cell_residual_extra_degree)}.")
+            degree = V.ufl_element().degree()
+            cell_residual_degree = degree + options.cell_residual_extra_degree[0]
+            DG = TensorFunctionSpace(mesh, "DG", cell_residual_degree, variant=variant, shape=V.value_shape)
                 
 
+    
+    # THE CELL RESIDUAL PROBLEM
+    #############################
+    
     uc = TrialFunction(DG)
     vc = TestFunction(DG)
 
-    # 30. Maggie change - accounting for mixed space in construction of cell residual problem
+    # Accounting for mixed space in construction of cell residual problem
     # mixed_weighted_inner multiplies bubbles by every vi in split(vc)
     if is_mixed_space(DG):
-        ac = mixed_weighted_inner(uc, vc, bubbles) * dx
+            ac = mixed_weighted_inner(uc, vc, bubbles) * dx
     else: # Pablo's code
-        ac = inner(uc, bubbles * vc) * dx
+            ac = inner(uc, bubbles * vc) * dx
     
 
     # Solve the cell problem
@@ -1508,94 +1512,161 @@ def _compute_c0_residual_indicators(F, z_err, options):
     Rcell = Function(DG)
     solve(ac == Lc, Rcell, solver_parameters=options.sp_cell)
 
-    FB = FunctionSpace(mesh, "FB", dim, variant=variant)
+
+
+    # CONE SCALING FUNCTION FOR THE FACET RESIDUAL PROBLEM
+    ########################################################
+
+   # For our cone, we want a basis function that is 1 on the facet and 0 on the other facets. 
+   # In 1D, this is just a CG1 function. 
+   # In higher dimensions, we can use FB functions. ex: On a triangle, cone = lambda_i lambda_j, where facet = {\lambda_k = 0}
+    if dim == 1:
+            FB = FunctionSpace(mesh, "CG", 1)
+    else:
+            FB = FunctionSpace(mesh, "FB", dim, variant=variant)
+    
+    # Cones is FB, with every dof set to 1
     cones = Function(FB).assign(1)
 
-    # 31. Maggie change - analagous to the change for DG spaces (change 29)
-    if is_mixed_space(V):
-        Q_spaces = []
-        # check that we have enough extra degrees      
-        if len(options.facet_residual_extra_degree) != len(V.subspaces):
-            raise ValueError(f"facet_residual_extra_degree must contain one entry per subspace: expected {len(V.subspaces)} received {len(options.facet_residual_extra_degree)}.")
-        for i, Vi in enumerate(V.subspaces):
-            degree_i = Vi.ufl_element().degree()
-            facet_residual_degree_i = degree_i + options.facet_residual_extra_degree[i]
-            el_i = BrokenElement(FiniteElement("FB", cell=cell, degree=facet_residual_degree_i + dim, variant=variant))
-            if Vi.value_shape == ():
-                Q_spaces.append(FunctionSpace(mesh, el_i))
-            else:
-                Q_spaces.append(TensorFunctionSpace(mesh, el_i, shape=Vi.value_shape))
-        Q = MixedFunctionSpace(Q_spaces)
-    elif V.value_shape == ():
-        degree = V.ufl_element().degree()
-        facet_residual_degree = degree + options.facet_residual_extra_degree[0]
-        el = BrokenElement(FiniteElement("FB", cell=cell, degree=facet_residual_degree + dim, variant=variant))
-        Q = FunctionSpace(mesh, el)
-    else:
-        degree = V.ufl_element().degree()
-        facet_residual_degree = degree + options.facet_residual_extra_degree[0]
-        el = BrokenElement(FiniteElement("FB", cell=cell, degree=facet_residual_degree + dim, variant=variant))
-        Q = TensorFunctionSpace(mesh, el, shape=V.value_shape)
 
+    # THE FACET BUBBLE SPACE
+    ##################################################
+
+
+    # Accounting for mixed spaces in the facet residual problem
+    if is_mixed_space(V):
+
+        # check that we have enough extra degrees      
+            if len(options.facet_residual_extra_degree) != len(V.subspaces):
+                    raise ValueError(f"facet_residual_extra_degree must contain one entry per subspace: expected {len(V.subspaces)} received {len(options.facet_residual_extra_degree)}.")
+            
+            Q_spaces = []
+            for i, Vi in enumerate(V.subspaces):
+
+                degree_i = Vi.ufl_element().degree()
+                facet_residual_degree_i = degree_i + options.facet_residual_extra_degree[i]
+                new_degree = facet_residual_degree_i + dim
+
+                if dim == 1 and new_degree == 1:
+                        # In 1D, FB does not support degree=1, so we use broken P1 (DG1)
+                        # el_i = BrokenElement(FiniteElement("DG", cell=cell, degree=new_degree))
+                        el_i = FiniteElement("DG", cell=cell, degree=new_degree)
+                else:
+                        el_i = BrokenElement(FiniteElement("FB", cell=cell, degree=new_degree, variant=variant))
+
+                if Vi.value_shape == ():
+                        Q_spaces.append(FunctionSpace(mesh, el_i))
+                else:
+                        Q_spaces.append(TensorFunctionSpace(mesh, el_i, shape=Vi.value_shape))
+            Q = MixedFunctionSpace(Q_spaces)
+    
+
+    elif V.value_shape == ():
+
+            # check the degree of the space and add the user-supplied extra degree for the facet residual
+            if len(options.facet_residual_extra_degree) != 1:
+                    raise ValueError(f"facet_residual_extra_degree must contain one entry for non-mixed spaces: expected 1 received {len(options.facet_residual_extra_degree)}.")
+            
+            degree = V.ufl_element().degree()
+            facet_residual_degree = degree + options.facet_residual_extra_degree[0]
+            new_degree = facet_residual_degree + dim
+            
+            if dim == 1 and new_degree == 1:
+                    # In 1D, FB does not support degree=1, so we use broken P1 (DG1)
+                    el = FiniteElement("DG", cell=cell, degree=new_degree)
+            else:
+                    el = BrokenElement(FiniteElement("FB", cell=cell, degree=new_degree, variant=variant))
+            Q = FunctionSpace(mesh, el)
+    
+    else:
+
+            # check the degree of the space and add the user-supplied extra degree for the facet residual
+            if len(options.facet_residual_extra_degree) != 1:
+                    raise ValueError(f"facet_residual_extra_degree must contain one entry for non-mixed spaces: expected 1 received {len(options.facet_residual_extra_degree)}.")
+            
+            degree = V.ufl_element().degree()
+            facet_residual_degree = degree + options.facet_residual_extra_degree[0]
+            new_degree = facet_residual_degree + dim
+            
+            if dim == 1 and new_degree == 1:
+                    # In 1D, FB does not support degree=1, so we use broken P1 (DG1)
+                    el = FiniteElement("DG", cell=cell, degree=new_degree)
+            else:
+                el = BrokenElement(FiniteElement("FB", cell=cell, degree=new_degree, variant=variant))
+            Q = TensorFunctionSpace(mesh, el, shape=V.value_shape)
+        
+
+
+    # THE FACET RESIDUAL PROBLEM
+    ##############################
+    
     Qtest = TestFunction(Q)
     Qtrial = TrialFunction(Q)
 
-    # 32. Maggie change - accounting for mixed spaces for facet residual problem
+    # Accounting for mixed spaces for facet residual problem
     # mixed_weighted_inner(Qtrial, Qtest, 1/cones, first_arg = True) will multiply each split(Qtrial) by 1/cones
     if is_mixed_space(V):
             Lf = residual(F, Qtest) - mixed_inner(Rcell, Qtest)*dx
             facet_mass = mixed_weighted_inner(Qtrial, Qtest, 1/cones, first_arg = True)
             af = both(facet_mass) * dS + facet_mass * ds
     else: # Pablo's code
-        Lf = residual(F, Qtest) - inner(Rcell, Qtest)*dx
-        af = both(inner(Qtrial/cones, Qtest))*dS + inner(Qtrial/cones, Qtest)*ds
+            Lf = residual(F, Qtest) - inner(Rcell, Qtest)*dx
+            af = both(inner(Qtrial/cones, Qtest))*dS + inner(Qtrial/cones, Qtest)*ds
 
     # Solve the facet problem
     Rhat = Function(Q)
     solve(af == Lf, Rhat, solver_parameters=options.sp_facet)
     Rfacet = Rhat/cones
     
+    
+    # BUILD THE LOCAL ERROR INDICATORS
+    #######################################
+    
     # Build cell-wise indicators
     DG0 = FunctionSpace(mesh, "DG", degree=0)
     test = TestFunction(DG0)
 
-    # 33. Maggie change - Computing cell-wise indicators but accounting for mixed spaces
-    # Another change based on Mixed spaces
-    # Old code:
-    # eta_cell = assemble(
-    #     inner(inner(Rcell, z_err), test)*dx
-    #     + inner(avg(inner(Rfacet, z_err)), both(test))*dS
-    #     + inner(inner(Rfacet, z_err), test)*ds
-    # )
     if is_mixed_space(V):
-        cell_weight = mixed_inner(Rcell, z_err)
-        facet_weight = mixed_weighted_inner(Rhat, z_err, 1/cones, first_arg = True)
-
+            cell_weight = mixed_inner(Rcell, z_err)
+            facet_weight = mixed_weighted_inner(Rhat, z_err, 1/cones, first_arg = True)
     else:
-        cell_weight = inner(Rcell, z_err)
-        facet_weight = inner(Rfacet, z_err)
-    # Then eta is 
+            cell_weight = inner(Rcell, z_err)
+            facet_weight = inner(Rfacet, z_err)
+    
+    # Then primal eta is 
     eta_cell = assemble(inner(cell_weight, test)*dx + inner(avg(facet_weight), both(test))*dS + inner(facet_weight, test)*ds )
 
+
     # Return abs value array of etas 
-    with eta_cell.dat.vec as evec:
-        evec.abs()
+    # Combined error indicator, where dual residual = conj(primal residual) and 1/2(dual + primal) = real(primal).
+    # with primal_eta_cell.dat.vec as evec:
+    #         evec.abs()
+    # return eta_cell
+    values = eta_cell.dat.data
+    values[:] = np.abs(values.real)
     return eta_cell
+
+
+
+
+
+
 
 
 # C1 Localisation of the error estimate (cell-wise indicators) via bubble/cone projections
 #############################################################################################
 
 
-def _compute_c1_residual_indicators(F, z_err, options):
-    """Compute DG0 cell-wise error indicators via bubble/cone projections.
+def _compute_c1_residual_indicators(F, z_err, options, return_fields = False):
+    """Compute DG0 cell-wise error indicators for a C^1 (biharmonic-type) problem via bubble/cone projections.
 
-    This implements the primal-residual indicator
+    This implements the primal, dual -residual indicator
 
     .. math::
 
         \\eta_K = \\int_K R_{\\text{cell}} \\cdot z_{\\text{err}}\\,\\mathrm{d}x
-                  + \\int_{\\partial K} R_{\\text{facet}} \\cdot z_{\\text{err}}\\,\\mathrm{d}s
+                  + \\int_{\\partial K} R_{\\text{facet}^0} \\cdot z_{\\text{err}}\\,\\mathrm{d}s
+                  + \\int_{\\partial K} R_{\\text{facet}^1} \\cdot d_n{z_{\\text{err}}} \\,\\mathrm{d}s
 
     for the residual form ``F`` against the dual error ``z_err``.
 
@@ -1628,138 +1699,238 @@ def _compute_c1_residual_indicators(F, z_err, options):
     # Bubble functions
     B = FunctionSpace(mesh, "B", dim+1, variant=variant)
     bubbles = Function(B).assign(1)
+    bubbles_sq = bubbles**2
 
     
-    
-    # 29. Maggie change - accounting for mixed spaces when forming the DG spaces
-    # Old code:
-    # degree = V.ufl_element().degree()
-    # cell_residual_degree = degree + options.cell_residual_extra_degree
-    # if V.value_shape == ():
-    #     DG = FunctionSpace(mesh, "DG", cell_residual_degree, variant=variant)
-    # else:
-    #     DG = TensorFunctionSpace(mesh, "DG", cell_residual_degree, variant=variant, shape=V.value_shape)
-    # New code:
-    # If a mixed problem, we
-    # Take the degree of each subspace and adds to it a user-supplied amount (user must specify addition per subspace, defualt is 1)
-    # If not mixed, we use Pablo's previous code
+    # FORM THE DG SPACE FOR THE CELL RESIDUAL PROBLEM
+    ##################################################
 
     if is_mixed_space(V):
-        DG_spaces = []
-        # check to make sure the user gave us enough extra degrees
-        if len(options.cell_residual_extra_degree) != len(V.subspaces):
-            raise ValueError(f"cell_residual_extra_degree must contain one entry per subspace: expected {len(V.subspaces)} received {len(options.cell_residual_extra_degree)}.")
-        for i, Vi in enumerate(V.subspaces): # iterate over the subspaces
-            degree_i = Vi.ufl_element().degree() # Take subspace degree
-            cell_residual_degree_i = degree_i + options.cell_residual_extra_degree[i] # Add user-supplied additional degree for cell residual
-            # Form the DG subspaces
-            if Vi.value_shape == (): 
-                DG_spaces.append(FunctionSpace(mesh, "DG", cell_residual_degree_i, variant=variant))
-            else: # inherit the shape of Vi (ex: if a vector space)
-                DG_spaces.append(TensorFunctionSpace(mesh, "DG", cell_residual_degree_i, variant=variant, shape=Vi.value_shape))
-        # Form the DG space 
-        DG = MixedFunctionSpace(DG_spaces)
+
+            warning(RED % f'WARNING - C1 localisation is not fully tested for mixed spaces. Please check the results carefully.')
+
+            DG_spaces = []
+            # check to make sure the user gave us enough extra degrees
+            if len(options.cell_residual_extra_degree) != len(V.subspaces):
+                    raise ValueError(f"cell_residual_extra_degree must contain one entry per subspace: expected {len(V.subspaces)} received {len(options.cell_residual_extra_degree)}.")
+            for i, Vi in enumerate(V.subspaces): # iterate over the subspaces
+                    degree_i = Vi.ufl_element().degree() # Take subspace degree
+                    cell_residual_degree_i = degree_i + options.cell_residual_extra_degree[i] # Add user-supplied additional degree for cell residual
+                    # Form the DG subspaces
+                    if Vi.value_shape == (): 
+                            DG_spaces.append(FunctionSpace(mesh, "DG", cell_residual_degree_i, variant=variant))
+                    else: # inherit the shape of Vi (ex: if a vector space)
+                            DG_spaces.append(TensorFunctionSpace(mesh, "DG", cell_residual_degree_i, variant=variant, shape=Vi.value_shape))
+            # Form the DG space 
+            DG = MixedFunctionSpace(DG_spaces)
+
     # If not a mixed space use Pablo's old code
     elif V.value_shape == ():
-        degree = V.ufl_element().degree()
-        cell_residual_degree = degree + options.cell_residual_extra_degree[0] # for non-mixed space, the extra degree is just a tuple (d,)
-        DG = FunctionSpace(mesh, "DG", cell_residual_degree, variant=variant)
+            # check the degree of the space and add the user-supplied extra degree for the cell residual
+            if len(options.cell_residual_extra_degree) != 1:
+                    raise ValueError(f"cell_residual_extra_degree must contain one entry for non-mixed spaces: expected 1 received {len(options.cell_residual_extra_degree)}.")
+            degree = V.ufl_element().degree()
+            cell_residual_degree = degree + options.cell_residual_extra_degree[0] # for non-mixed space, the extra degree is just a tuple (d,)
+            DG = FunctionSpace(mesh, "DG", cell_residual_degree, variant=variant)
     else:
-        degree = V.ufl_element().degree()
-        cell_residual_degree = degree + options.cell_residual_extra_degree[0]
-        DG = TensorFunctionSpace(mesh, "DG", cell_residual_degree, variant=variant, shape=V.value_shape)
+            # check the degree of the space and add the user-supplied extra degree for the cell residual
+            if len(options.cell_residual_extra_degree) != 1:
+                    raise ValueError(f"cell_residual_extra_degree must contain one entry for non-mixed spaces: expected 1 received {len(options.cell_residual_extra_degree)}.")
+            degree = V.ufl_element().degree()
+            cell_residual_degree = degree + options.cell_residual_extra_degree[0]
+            DG = TensorFunctionSpace(mesh, "DG", cell_residual_degree, variant=variant, shape=V.value_shape)
                 
 
+    
+    # THE CELL RESIDUAL PROBLEM
+    #############################
+    
     uc = TrialFunction(DG)
     vc = TestFunction(DG)
 
-    # 30. Maggie change - accounting for mixed space in construction of cell residual problem
+    # Accounting for mixed space in construction of cell residual problem
     # mixed_weighted_inner multiplies bubbles by every vi in split(vc)
     if is_mixed_space(DG):
-        ac = mixed_weighted_inner(uc, vc, bubbles) * dx
+            ac = mixed_weighted_inner(uc, vc, bubbles_sq) * dx
     else: # Pablo's code
-        ac = inner(uc, bubbles * vc) * dx
+            ac = inner(uc, bubbles_sq * vc) * dx
     
 
     # Solve the cell problem
-    Lc = residual(F, bubbles*vc)
+    Lc = residual(F, bubbles_sq*vc)
     Rcell = Function(DG)
     solve(ac == Lc, Rcell, solver_parameters=options.sp_cell)
 
-    FB = FunctionSpace(mesh, "FB", dim, variant=variant)
+
+
+    # CONE SCALING FUNCTION FOR THE FACET RESIDUAL PROBLEMs
+    ########################################################
+
+   # For our cone, we want a basis function that is 1 on the facet and 0 on the other facets. 
+   # In 1D, this is just a CG1 function. 
+   # In higher dimensions, we can use FB functions. ex: On a triangle, cone = lambda_i lambda_j, where facet = {\lambda_k = 0}
+    if dim == 1:
+            FB = FunctionSpace(mesh, "CG", 1)
+    else:
+            FB = FunctionSpace(mesh, "FB", dim, variant=variant)
+    
+    # Cones is FB, with every dof set to 1
     cones = Function(FB).assign(1)
 
-    # 31. Maggie change - analagous to the change for DG spaces (change 29)
+
+    # THE FACET BUBBLE SPACE
+    ##################################################
+
+
+    # Accounting for mixed spaces in the facet residual problem
     if is_mixed_space(V):
-        Q_spaces = []
+
         # check that we have enough extra degrees      
-        if len(options.facet_residual_extra_degree) != len(V.subspaces):
-            raise ValueError(f"facet_residual_extra_degree must contain one entry per subspace: expected {len(V.subspaces)} received {len(options.facet_residual_extra_degree)}.")
-        for i, Vi in enumerate(V.subspaces):
-            degree_i = Vi.ufl_element().degree()
-            facet_residual_degree_i = degree_i + options.facet_residual_extra_degree[i]
-            el_i = BrokenElement(FiniteElement("FB", cell=cell, degree=facet_residual_degree_i + dim, variant=variant))
-            if Vi.value_shape == ():
-                Q_spaces.append(FunctionSpace(mesh, el_i))
-            else:
-                Q_spaces.append(TensorFunctionSpace(mesh, el_i, shape=Vi.value_shape))
-        Q = MixedFunctionSpace(Q_spaces)
+            if len(options.facet_residual_extra_degree) != len(V.subspaces):
+                    raise ValueError(f"facet_residual_extra_degree must contain one entry per subspace: expected {len(V.subspaces)} received {len(options.facet_residual_extra_degree)}.")
+            
+            Q_spaces = []
+            for i, Vi in enumerate(V.subspaces):
+
+                degree_i = Vi.ufl_element().degree()
+                facet_residual_degree_i = degree_i + options.facet_residual_extra_degree[i]
+                new_degree = facet_residual_degree_i + dim
+
+                if dim == 1 and new_degree == 1:
+                        # In 1D, FB does not support degree=1, so we use broken P1 (DG1)
+                        # el_i = BrokenElement(FiniteElement("DG", cell=cell, degree=new_degree))
+                        el_i = FiniteElement("DG", cell=cell, degree=new_degree)
+                else:
+                        el_i = BrokenElement(FiniteElement("FB", cell=cell, degree=new_degree, variant=variant))
+
+                if Vi.value_shape == ():
+                        Q_spaces.append(FunctionSpace(mesh, el_i))
+                else:
+                        Q_spaces.append(TensorFunctionSpace(mesh, el_i, shape=Vi.value_shape))
+            Q = MixedFunctionSpace(Q_spaces)
+    
+
     elif V.value_shape == ():
-        degree = V.ufl_element().degree()
-        facet_residual_degree = degree + options.facet_residual_extra_degree[0]
-        el = BrokenElement(FiniteElement("FB", cell=cell, degree=facet_residual_degree + dim, variant=variant))
-        Q = FunctionSpace(mesh, el)
+
+            # check the degree of the space and add the user-supplied extra degree for the facet residual
+            if len(options.facet_residual_extra_degree) != 1:
+                    raise ValueError(f"facet_residual_extra_degree must contain one entry for non-mixed spaces: expected 1 received {len(options.facet_residual_extra_degree)}.")
+            
+            degree = V.ufl_element().degree()
+            facet_residual_degree = degree + options.facet_residual_extra_degree[0]
+            new_degree = facet_residual_degree + dim
+            
+            if dim == 1 and new_degree == 1:
+                    # In 1D, FB does not support degree=1, so we use broken P1 (DG1)
+                    el = FiniteElement("DG", cell=cell, degree=new_degree)
+            else:
+                    el = BrokenElement(FiniteElement("FB", cell=cell, degree=new_degree, variant=variant))
+            Q = FunctionSpace(mesh, el)
+    
     else:
-        degree = V.ufl_element().degree()
-        facet_residual_degree = degree + options.facet_residual_extra_degree[0]
-        el = BrokenElement(FiniteElement("FB", cell=cell, degree=facet_residual_degree + dim, variant=variant))
-        Q = TensorFunctionSpace(mesh, el, shape=V.value_shape)
+
+            # check the degree of the space and add the user-supplied extra degree for the facet residual
+            if len(options.facet_residual_extra_degree) != 1:
+                    raise ValueError(f"facet_residual_extra_degree must contain one entry for non-mixed spaces: expected 1 received {len(options.facet_residual_extra_degree)}.")
+            
+            degree = V.ufl_element().degree()
+            facet_residual_degree = degree + options.facet_residual_extra_degree[0]
+            new_degree = facet_residual_degree + dim
+            
+            if dim == 1 and new_degree == 1:
+                    # In 1D, FB does not support degree=1, so we use broken P1 (DG1)
+                    el = FiniteElement("DG", cell=cell, degree=new_degree)
+            else:
+                el = BrokenElement(FiniteElement("FB", cell=cell, degree=new_degree, variant=variant))
+            Q = TensorFunctionSpace(mesh, el, shape=V.value_shape)
+        
+
+
+    # THE FIRST FACET RESIDUAL PROBLEM
+    ##################################
+    
+    Qtest = TestFunction(Q)
+    Qtrial = TrialFunction(Q)
+    v_test_1 = - bubbles * Qtest
+    n = FacetNormal(mesh)
+
+    # Accounting for mixed spaces for facet residual problem
+    # mixed_weighted_inner(Qtrial, v_test_1, 1/cones, first_arg = True) will multiply each split(Qtrial) by 1/cones
+    # so that we can use mixed_weighted_inner, we use 
+    # Qtest, and weight by -bubbles for v_test_1, and 
+    # We note that d_n(bubbles * Qtest) = d_n(bubbles) * Qtest + bubbles * d_n(Qtest) = d_n(bubbles) * Qtest + 0 on the facets. 
+    # so we can weight by - d_n(bubbles) for dn_v_test_1 terms.
+    # DOUBLE CHECK / TEST THIS - I AM A LITTLE UNSURE IF THIS IS CORRECT.is
+    if is_mixed_space(V):
+            dn_bubbles = dot(grad(bubbles), n)
+            Lf = residual(F, v_test_1) - mixed_weighted_inner(Rcell, Qtest, -bubbles)*dx
+            facet_mass = full_mixed_weighted_inner(Qtrial, Qtest, weight_a = 1 / cones, weight_b = - dn_bubbles)
+            af = both(facet_mass) * dS + facet_mass * ds
+    else: # Pablo's code
+            dn_v_test_1 = dot(grad(v_test_1), n)
+            Lf = residual(F, v_test_1) - inner(Rcell, v_test_1)*dx
+            af = both(inner(Qtrial/cones, dn_v_test_1))*dS + inner(Qtrial/cones, dn_v_test_1)*ds
+
+    # Solve the facet problem
+    Rhat1 = Function(Q)
+    solve(af == Lf, Rhat1, solver_parameters=options.sp_facet)
+    Rfacet1 = Rhat1/cones
+
+
+
+    # SECOND FACET RESIDUAL PROBLEM
+    ##################################
 
     Qtest = TestFunction(Q)
     Qtrial = TrialFunction(Q)
 
-    # 32. Maggie change - accounting for mixed spaces for facet residual problem
+    # Accounting for mixed spaces for facet residual problem
     # mixed_weighted_inner(Qtrial, Qtest, 1/cones, first_arg = True) will multiply each split(Qtrial) by 1/cones
     if is_mixed_space(V):
-            Lf = residual(F, Qtest) - mixed_inner(Rcell, Qtest)*dx
+            # My mixed inner product helpers dont really help here ...
+            normal_terms = sum(inner(rhat1_i / cones, dot(grad(q_i), n)) for rhat1_i, q_i in zip(split(Rhat1), split(Qtest), strict=True))
+            # Now the rhs ...
+            Lf = residual(F, Qtest) - mixed_inner(Rcell, Qtest)*dx - both(normal_terms)*dS - normal_terms*ds
             facet_mass = mixed_weighted_inner(Qtrial, Qtest, 1/cones, first_arg = True)
             af = both(facet_mass) * dS + facet_mass * ds
     else: # Pablo's code
-        Lf = residual(F, Qtest) - inner(Rcell, Qtest)*dx
-        af = both(inner(Qtrial/cones, Qtest))*dS + inner(Qtrial/cones, Qtest)*ds
+            dn_Qtest = dot(grad(Qtest), n)
+            Lf = residual(F, Qtest) - inner(Rcell, Qtest)*dx - both(inner(Rfacet1, dn_Qtest))*dS - inner(Rfacet1, dn_Qtest)*ds
+            af = both(inner(Qtrial/cones, Qtest))*dS + inner(Qtrial/cones, Qtest)*ds
 
     # Solve the facet problem
-    Rhat = Function(Q)
-    solve(af == Lf, Rhat, solver_parameters=options.sp_facet)
-    Rfacet = Rhat/cones
+    Rhat0 = Function(Q)
+    solve(af == Lf, Rhat0, solver_parameters=options.sp_facet)
+    Rfacet0 = Rhat0/cones
+
+    
+    
+    # BUILD THE LOCAL ERROR INDICATORS
+    #######################################
     
     # Build cell-wise indicators
     DG0 = FunctionSpace(mesh, "DG", degree=0)
     test = TestFunction(DG0)
+    n = FacetNormal(mesh)
 
-    # 33. Maggie change - Computing cell-wise indicators but accounting for mixed spaces
-    # Another change based on Mixed spaces
-    # Old code:
-    # eta_cell = assemble(
-    #     inner(inner(Rcell, z_err), test)*dx
-    #     + inner(avg(inner(Rfacet, z_err)), both(test))*dS
-    #     + inner(inner(Rfacet, z_err), test)*ds
-    # )
     if is_mixed_space(V):
-        cell_weight = mixed_inner(Rcell, z_err)
-        facet_weight = mixed_weighted_inner(Rhat, z_err, 1/cones, first_arg = True)
-
+            cell_weight = mixed_inner(Rcell, z_err)
+            facet_weight = mixed_weighted_inner(Rhat0, z_err, 1/cones, first_arg = True)
+            normal_weight = sum(inner(rhat1_i / cones, dot(grad(z_i), n)) for rhat1_i, z_i in zip(split(Rhat1), split(z_err), strict=True))
     else:
-        cell_weight = inner(Rcell, z_err)
-        facet_weight = inner(Rfacet, z_err)
-    # Then eta is 
-    eta_cell = assemble(inner(cell_weight, test)*dx + inner(avg(facet_weight), both(test))*dS + inner(facet_weight, test)*ds )
+            dn_z_err = dot(grad(z_err), n)
+            cell_weight = inner(Rcell, z_err)
+            facet_weight = inner(Rfacet0, z_err)
+            normal_weight = inner(Rfacet1, dn_z_err)
+    
+    # Then primal eta is 
+    eta_cell = assemble(inner(cell_weight, test)*dx + inner(avg(facet_weight), both(test))*dS + inner(facet_weight, test)*ds + inner(avg(normal_weight), both(test))*dS + inner(normal_weight, test)*ds)
 
-    # Return abs value array of etas 
-    with eta_cell.dat.vec as evec:
-        evec.abs()
-    return eta_cell
+    # Combined error indicator, where dual residual = conj(primal residual) and 1/2(dual + primal) = real(primal).
+    values = eta_cell.dat.data
+    values[:] = np.abs(values.real)
 
-
-
-
+    if return_fields:
+            return eta_cell, Rcell, Rhat1, Rhat0
+    else:
+            return eta_cell

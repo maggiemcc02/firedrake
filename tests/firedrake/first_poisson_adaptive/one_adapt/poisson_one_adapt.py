@@ -1,4 +1,4 @@
-"""One C1-guided mesh refinement for folded Dirichlet Poisson on (0, 1)."""
+"""One C1 localisation adaptive loop for folded Dirichlet Poisson on (0, 1)."""
 
 """
 Explaining the test:

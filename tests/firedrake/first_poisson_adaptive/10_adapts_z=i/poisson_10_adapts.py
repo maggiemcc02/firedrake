@@ -52,7 +52,7 @@ def test_one_refinement():
 
     # Expected smallest eigenvalue (Dirichlet Laplacian eigenvalues)^2
     # In particular, for shift z, pi^2 is mapped to (pi^2-z)^2
-    exact = np.pi**4 + 1
+    exact = abs(np.pi**2 - z_val)**2 
 
     # M inner product
     def m_form(a, b):

@@ -22,6 +22,7 @@ from firedrake.functionspace import FunctionSpace, TensorFunctionSpace, MixedFun
 from firedrake.ufl_expr import TestFunction, TrialFunction, derivative, action, adjoint
 from firedrake.variational_solver import (NonlinearVariationalProblem, NonlinearVariationalSolver,
                                           LinearVariationalProblem, LinearVariationalSolver)
+from firedrake.mesh import MeshSequenceGeometry
 from firedrake import LinearEigensolver
 from firedrake.solving import solve
 from firedrake.output import VTKFile
@@ -1760,6 +1761,7 @@ def _compute_c1_residual_indicators(F, z_err, options, return_fields = False):
     Lc = residual(F, bubbles_sq*vc)
     Rcell = Function(DG)
     solve(ac == Lc, Rcell, solver_parameters=options.sp_cell)
+
 
 
 

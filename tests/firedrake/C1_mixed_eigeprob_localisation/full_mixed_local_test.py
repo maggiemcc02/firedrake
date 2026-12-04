@@ -63,12 +63,41 @@ def test_mixed_c1_coupled():
 
     # For u1 = x**4 / 12 and u2 = x**3 / 6, the exact second
     # derivatives are x**2 and x. Each coefficient uses both fields.
-    curvature1, curvature2 = x**2, x
-    m1 = 2 * curvature1 + curvature2
-    m2 = curvature1 + 3 * curvature2
+    # curvature1, curvature2 = x**2, x
+    # m1 = 2 * curvature1 + curvature2
+    # m2 = curvature1 + 3 * curvature2
 
-    # F = (inner(m1, q1.dx(0).dx(0)) + inner(m2, q2.dx(0).dx(0))) * dx
-    F = (inner(Constant(4.0), q1) + inner(Constant(2.0), q2)) * dx
+    # If we want a test where the interiori facet contributions do not cancel, use:
+    # Now, Rhat1 = (m1, m2). 
+    # At x=1/2, the facet contribution is 1 from the left and 5 from the right
+    DG0 = FunctionSpace(mesh, "DG", 0)
+    jump_field = Function(DG0).interpolate(conditional(gt(x, 0.5), 4.0, 0.0))
+    # m1 = 2*x**2 + x + jump_field
+    # m2 = x**2 + 3*x
+
+    """
+    The +C test showed that making a term larger can make Rcell[0] less accurate, even though that term should contribute exactly zero.
+
+    On one cell, the extra term you ask Firedrake to integrate is \(Cw''\). 
+    Inside the cell, \(w''\) takes both positive and negative values. 
+    Their integral is zero because \(w'\) is zero at both endpoints. 
+    Those positive and negative contributions cancel each other. 
+    It happens inside one cell, during integration.
+
+    When you changed C from 16 to 64, you made those contributions four times larger. 
+    They still should sum to zero, but finite-precision arithmetic can leave a small remainder. 
+    Your Rcell[0] error grows by about 3.8 times, while Rcell[1], which you didnt shift, stayed unchanged.
+
+    Thats evidence that the cell reconstruction is sensitive to this cancellation.
+
+    - Chat
+    """
+    C = Constant(64.0)  # Try 0, 1, 4, 16, 64
+    m1 = 2*x**2 + x + jump_field + C
+    m2 = x**2 + 3*x
+
+    F = (inner(m1, q1.dx(0).dx(0)) + inner(m2, q2.dx(0).dx(0))) * dx
+    # F = (inner(Constant(4.0), q1) + inner(Constant(2.0), q2)) * dx
 
     z_err = Function(W)
     z_err.sub(0).interpolate(x)
@@ -111,9 +140,20 @@ def test_mixed_c1_coupled():
     # The exact cell integrand is 4*x + 2*(2*x) = 8*x.
     # Interior facet averages cancel. The exterior contribution is zero
     # at x=0 and -4 at x=1, which is boundary marker 2 on UnitIntervalMesh.
-    test = TestFunction(FunctionSpace(mesh, "DG", 0))
-    signed_reference = assemble(inner(8 * x, test) * dx - inner(Constant(4.0), test) * ds(2))
-    expected_eta = np.abs(signed_reference.dat.data_ro.real)
+    # test = TestFunction(FunctionSpace(mesh, "DG", 0))
+    # signed_reference = assemble(inner(8 * x, test) * dx - inner(Constant(4.0), test) * ds(2))
+    # expected_eta = np.abs(signed_reference.dat.data_ro.real)
+    # print("Expected DG0 indicators:", expected_eta)
+    # print("Computed DG0 indicators:", eta.dat.data_ro)
+    # np.testing.assert_allclose(eta.dat.data_ro, expected_eta, rtol=0, atol=tol)
+
+    # Non cancellating facet contributions test
+    # expected_eta = np.array([0.25, 1.25, 0.75, 1.75])
+
+    shift = 64.0
+    expected_eta = np.abs(np.array([
+        0.25 - shift, -1.25, -0.75, 1.75 + shift
+    ]))
     print("Expected DG0 indicators:", expected_eta)
     print("Computed DG0 indicators:", eta.dat.data_ro)
     np.testing.assert_allclose(eta.dat.data_ro, expected_eta, rtol=0, atol=tol)

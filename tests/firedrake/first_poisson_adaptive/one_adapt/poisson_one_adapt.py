@@ -30,6 +30,7 @@ from firedrake.mesh import MeshSequenceGeometry
 from firedrake.petsc import PETSc
 import matplotlib.pyplot as plt
 from firedrake.function import PointEvaluator
+from pathlib import Path
 
 
 def test_one_refinement():
@@ -108,7 +109,7 @@ def test_one_refinement():
         plt.figure()
         plt.plot(x_vertices, u_vertices.real, marker = "o", label = r"$u(x)$ (real) at vertices")
         plt.plot(x, u.real, label=r"$u(x)$ (real) at 1000 pts")
-        plt.plot(x_vertices, np.zeros_like(x_vertices), "k|", markersize=12, label="Mesh vertices")
+        plt.plot(x_vertices, np.zeros_like(x_vertices), color="k", marker="|", linestyle="-", markersize=12, label="Mesh vertices")
         plt.title(f"Solution on Mesh Level {it}, effectivity = {row['Effectivity']:.3f}")
         plt.xlabel("x")
         plt.legend()
@@ -126,11 +127,26 @@ def test_one_refinement():
 
 
     # Final output in a table
+    # assert len(rows) == 2, f"Expected two solved meshes, got {len(rows)}"
+    # coarse, fine = rows
+    # PETSc.Sys.Print(f"{'Quantity':<18} {'Starting mesh':>16} {'Refined mesh':>16}")
+    # for name in coarse:
+    #     PETSc.Sys.Print(f"{name:<18} {coarse[name]:16.11g} {fine[name]:16.11g}")
     assert len(rows) == 2, f"Expected two solved meshes, got {len(rows)}"
     coarse, fine = rows
-    PETSc.Sys.Print(f"{'Quantity':<18} {'Starting mesh':>16} {'Refined mesh':>16}")
+    lines = [f"{'Quantity':<18} {'Starting mesh':>16} {'Refined mesh':>16}"]
     for name in coarse:
-        PETSc.Sys.Print(f"{name:<18} {coarse[name]:16.11g} {fine[name]:16.11g}")
+        lines.append(f"{name:<18} {coarse[name]:16.11g} {fine[name]:16.11g}")
+    table = "\n".join(lines)
+    PETSc.Sys.Print(table, comm=mesh.comm)
+    if mesh.comm.rank == 0: # make a nice markdown table
+        lines = [
+            "| Quantity | Starting mesh | Refined mesh |",
+            "|:---------|--------------:|-------------:|",
+        ]
+        for name in coarse:
+            lines.append(f"| {name} | {coarse[name]:.11g} | {fine[name]:.11g} |")
+        Path("poisson_summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     # Apprently 97.4596845288 is chats eigenvalue computed on four intervals with curbic hermite
     np.testing.assert_allclose(coarse["Eigenvalue"], 97.4596845288, rtol=1e-8, atol=0)

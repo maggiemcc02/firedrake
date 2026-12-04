@@ -43,15 +43,16 @@ def test_one_refinement():
     # Folded operator at z=0
     def L(w):
         return -w.dx(0).dx(0)
-
-    z = Constant(0.0)
+    z_val = 0.0
+    z = Constant(z_val)
     A = inner(L(u) - z * u, L(v) - z * v) * dx
     M = inner(u, v) * dx
     bc = DirichletBC(V, 0, "on_boundary")
     problem = LinearEigenproblem(A, M, bcs=[bc], restrict=False, bc_shift=1e6)
 
     # Expected smallest eigenvalue (Dirichlet Laplacian eigenvalues)^2
-    exact = np.pi**4
+    # In particular, for shift z, pi^2 is mapped to (pi^2-z)^2
+    exact = (np.pi**2 - z_val)**2
 
     # M inner product
     def m_form(a, b):
@@ -155,7 +156,7 @@ def test_one_refinement():
 
     # Add in a final error and effectivity plot
     if mesh.comm.rank == 0:
-        
+
         dofs = np.array([row["DOFs"] for row in rows])
         true_error = np.abs([row["True Error"] for row in rows])
         dwr_error = np.abs([row["Signed DWR"] for row in rows])

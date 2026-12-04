@@ -153,5 +153,37 @@ def test_one_refinement():
     assert abs(fine["True Error"]) < abs(coarse["True Error"]), "Eigenvalue error did not decrease"
 
 
+    # Add in a final error and effectivity plot
+    if mesh.comm.rank == 0:
+        
+        dofs = np.array([row["DOFs"] for row in rows])
+        true_error = np.abs([row["True Error"] for row in rows])
+        dwr_error = np.abs([row["Signed DWR"] for row in rows])
+        effectivity = [row["Effectivity"] for row in rows]
+
+        # Convergence plot
+        slope, _ = np.polyfit(np.log10(dofs), np.log10(true_error), 1)
+
+        plt.figure()
+        plt.loglog(dofs, true_error, "o-", label="True eigenvalue error")
+        plt.loglog(dofs, dwr_error, "x--", label="DWR estimate")
+        plt.xlabel("DOFs")
+        plt.ylabel("Absolute error")
+        plt.title(f"Eigenvalue convergence (slope = {slope:.2f})")
+        plt.legend()
+        plt.savefig("poisson_convergence.png", dpi=300, bbox_inches="tight")
+        plt.close()
+
+        # Effectivity plot
+        plt.figure()
+        plt.semilogx(dofs, effectivity, "o-")
+        plt.axhline(1.0, color="black", linestyle="--")
+        plt.xlabel("DOFs")
+        plt.ylabel("Effectivity")
+        plt.title("Eigenvalue estimator effectivity")
+        plt.savefig("poisson_effectivity.png", dpi=300, bbox_inches="tight")
+        plt.close()
+
+
 if __name__ == "__main__":
     test_one_refinement()

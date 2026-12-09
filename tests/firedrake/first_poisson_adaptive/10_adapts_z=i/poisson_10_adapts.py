@@ -79,9 +79,11 @@ def test_one_refinement():
     # data-saver after each iteration.
     rows = []
     def record(solver, it): 
+
         lam, uh = solver.get_eigenpair()
         assert np.isfinite(lam) and abs(lam.imag) < 1e-10, f"Invalid eigenvalue on mesh {it}: {lam}"
         assert np.isfinite(solver.signed_error), f"Invalid DWR estimate on mesh {it}"
+
         row = {
             "DOFs": uh.function_space().dim(),
             "Eigenvalue": lam.real,
@@ -90,6 +92,7 @@ def test_one_refinement():
             }
         row["Effectivity"] = (abs(row["Signed DWR"]) / abs(row['True Error']) if row['True Error'] != 0 else np.nan)
         rows.append(row)
+        
         # also save npx file for later inspection
         data = {
         **row,  # DOFs, eigenvalue, true error, signed DWR, Effectivity

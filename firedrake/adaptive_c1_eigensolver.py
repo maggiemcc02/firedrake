@@ -481,19 +481,13 @@ class GoalAdaptiveSolverBase:
 
         # Preserve the domain structure for mixed function spaces.
         if isinstance(old_domain, MeshSequenceGeometry):
-            candidate_domain = MeshSequenceGeometry(
-                [new_mesh for _ in old_domain],
-                set_hierarchy=False,
-            )
+            candidate_domain = MeshSequenceGeometry([new_mesh for _ in old_domain], set_hierarchy=False,)
         else:
             candidate_domain = new_mesh
 
         # 2. Construct a space only to count its DOFs.
         # No eigenproblem is solved here.
-        candidate_space = V.reconstruct(
-            mesh=candidate_domain,
-            name="dof_check_space",
-        )
+        candidate_space = V.reconstruct(mesh=candidate_domain, name="dof_check_space")
         candidate_dofs = candidate_space.dim()
 
         # 3. Reject the candidate before changing the active problem/hierarchy.
@@ -501,8 +495,7 @@ class GoalAdaptiveSolverBase:
         if limit is not None and candidate_dofs >= limit:
             self.print(
                 f"Candidate mesh has {candidate_dofs} DOFs; "
-                f"limit is {limit}. Keeping the last solved problem."
-            )
+                f"limit is {limit}. Keeping the last solved problem.")
             return False
 
         # 4. Accept the candidate and extend the hierarchy.
@@ -521,8 +514,7 @@ class GoalAdaptiveSolverBase:
         self.problem = refine(
             self.problem,
             refine,
-            coefficient_mapping=coef_map,
-        )
+            coefficient_mapping=coef_map)
         return True
 
 

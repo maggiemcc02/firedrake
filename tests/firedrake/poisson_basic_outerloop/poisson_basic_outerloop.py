@@ -11,10 +11,10 @@ from firedrake.petsc import PETSc
 from mpi4py import MPI
 
 
-Z_GRID = np.linspace(0.0, 50.0, 100)
-N_INITIAL_CELLS = 4
+Z_GRID = np.linspace(0.0, 30.0, 100)
+N_INITIAL_CELLS = 20 
 N_ADAPTS = 10
-OUTPUT_DIR = Path("folded_poisson_basic_outerloop_results")
+OUTPUT_DIR = Path("folded_poisson_basic_outerloop_results_pi_interval")
 
 
 class FixedCountSolver(GoalAdaptiveFoldedEigenSolver):
@@ -33,7 +33,8 @@ def L(w):
 
 def solve_at_shift(z_value, phi_exact):
 
-    mesh = UnitIntervalMesh(N_INITIAL_CELLS)
+    # mesh = UnitIntervalMesh(N_INITIAL_CELLS)
+    mesh = IntervalMesh(N_INITIAL_CELLS, np.pi)
     V = FunctionSpace(mesh, "Hermite", 3)
     u, v = TrialFunction(V), TestFunction(V)
     # Folded A (Poisson - zI)^2
@@ -94,7 +95,8 @@ def solve_at_shift(z_value, phi_exact):
         x_vertices = np.unique(mesh_x.real.ravel())
         u_vertices = PointEvaluator(mesh, x_vertices[:, None]).evaluate(uh)
 
-        x = np.linspace(0, 1, 1000)
+        #x = np.linspace(0, 1, 1000)
+        x = np.linspace(0.0, np.pi, 1000)
         u_plot = PointEvaluator(mesh, x[:, None]).evaluate(uh)
 
         # Collect the Hermite coefficients so there is one NPZ per mesh even in parallel.
@@ -158,8 +160,8 @@ def exact_distance(z_values, spectrum):
 
 def plot_comparison(grid, spectrum, phi_uniform, phi_adaptive, phi_exact):
     plt.figure()
-    plt.plot(grid, phi_uniform, "o-", fillstyle="none", label="Uniform mesh")
-    plt.plot(grid, phi_adaptive, "+-", label=f"After {N_ADAPTS} refinements")
+    plt.plot(grid, phi_uniform, fillstyle="none", label="Uniform mesh")
+    plt.plot(grid, phi_adaptive, label=f"After {N_ADAPTS} refinements")
     plt.plot(grid, phi_exact, "--", color="grey", label="Exact distance to spectrum")
     plt.plot(spectrum, np.zeros_like(spectrum), "ko", markersize=5,label="Poisson eigenvalues")
     plt.xlabel(r"$z$")
@@ -179,8 +181,11 @@ def main():
     # Find which mode is <= z_max. 
     # We solve (n pi)^2 <= z_max -> n <= sqrt(z_max) / pi 
     # For example, if z=50 is last grid point, last mode is the third
-    last_mode = int(np.floor(np.sqrt(max(0.0, Z_GRID.max())) / np.pi)) + 1 
-    spectrum = (np.pi * np.arange(1, last_mode + 1))**2  # (n pi)^2 are eigenvalues
+    # last_mode = int(np.floor(np.sqrt(max(0.0, Z_GRID.max())) / np.pi)) + 1 
+    # spectrum = (np.pi * np.arange(1, last_mode + 1))**2  # (n pi)^2 are eigenvalues
+    # exact = np.min(np.abs(np.subtract.outer(Z_GRID, spectrum)), axis=1)
+    last_mode = int(np.floor(np.sqrt(Z_GRID.max()))) + 1
+    spectrum = np.arange(1, last_mode + 1)**2
     exact = np.min(np.abs(np.subtract.outer(Z_GRID, spectrum)), axis=1)
     uniform, adaptive = [], []
     uniform_dofs, adaptive_dofs = [], []

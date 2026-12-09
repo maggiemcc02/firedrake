@@ -426,7 +426,6 @@ def save_outer_sweep(sweep, records, active, field_samples, counts, its_hist, do
 # SELF-TEST
 ##################################################################
 
-#os.makedirs("umberto_fullrun_output/1D_poisson", exist_ok=True)
 
 if RANK == 0:
 
@@ -441,7 +440,7 @@ if RANK == 0:
         dev = max(dev, abs((phi_c**2 - zval.imag**2) - phi_r**2)) # check if Phi(z+iy)^2 - y^2 - Phi(z)^2 is small. Keep biggest (worst) result
         corr_err = max(corr_err, abs(corr_c - exact_gamma(zval))) # check if |Phi_corrected - dist(z, Z)| is small. Keep biggest (worst) result
     log_line(GREEN % (f"self-test max |Phi(x+iy)^2 - y^2 - Phi(x)^2| "f"= {dev:.3e}"))
-    log_line(GREEN % (f"self-test max |corrected_phi - dist(z, Z)| "f"= {corr_err:.3e}"))
+    log_line(GREEN % (f"self-test max |corrected_phi - dist(z, Sp(A))| "f"= {corr_err:.3e}"))
 WORLD.barrier()
 
 

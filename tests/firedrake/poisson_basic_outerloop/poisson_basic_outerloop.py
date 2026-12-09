@@ -12,9 +12,9 @@ from mpi4py import MPI
 
 
 Z_GRID = np.linspace(0.0, 30.0, 100)
-N_INITIAL_CELLS = 20 
+N_INITIAL_CELLS = 10 
 N_ADAPTS = 10
-OUTPUT_DIR = Path("folded_poisson_basic_outerloop_results_pi_interval")
+OUTPUT_DIR = Path("smaller_mesh_folded_poisson_basic_outerloop_results_pi_interval")
 
 
 class FixedCountSolver(GoalAdaptiveFoldedEigenSolver):
@@ -165,7 +165,7 @@ def plot_comparison(grid, spectrum, phi_uniform, phi_adaptive, phi_exact):
     plt.plot(grid, phi_exact, "--", color="grey", label="Exact distance to spectrum")
     plt.plot(spectrum, np.zeros_like(spectrum), "ko", markersize=5,label="Poisson eigenvalues")
     plt.xlabel(r"$z$")
-    plt.ylabel(r"$\phi(z)$")
+    #plt.ylabel(r"$\phi(z)$")
     plt.xlim(grid[0], grid[-1])
     plt.legend()
     plt.savefig(OUTPUT_DIR / "phi_comparison.pdf", bbox_inches="tight")

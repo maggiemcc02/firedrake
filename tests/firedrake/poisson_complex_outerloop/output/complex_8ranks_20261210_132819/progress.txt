@@ -1,0 +1,8 @@
+[1;37;32mself-test max |Phi(x+iy)^2 - y^2 - Phi(x)^2| = 1.837e-12[0m
+[1;37;32mself-test max |corrected_phi - dist(z, Sp(A))| = 1.022e-06[0m
+[1;37;31m---- [SWEEP 0: 20 active cells on 8 ranks] ----[0m
+[1;37;32msweep 0: 0 in, 0 out, 0 contour, 20 refined; inner its avg 1.00, final cells avg 16, final cells max 16, final dofs avg 34, final dofs max 34, marked fraction avg 0.00, peak RSS across ranks 0.31 GB[0m
+[1;37;31mmax_sweeps hit with 80 cells left, kept as contour[0m
+[1;37;32mclassified 80 cells, 0 misclassified against the reference epsilon-disks[0m
+[1;37;32mfield assembled from 20 barycentre evaluations[0m
+[1;37;32mwrote poisson1d_dwr_local VTK files[0m

@@ -11,10 +11,11 @@ import os
 import gc
 import sys
 import resource
+from pathlib import Path
 
 # import umbertos_adaptivefoldedeigensolver as _maggie
 import firedrake.adaptive_c1_eigensolver as _maggie
-from _maggie import GoalAdaptiveFoldedEigenSolver
+from firedrake.adaptive_c1_eigensolver import GoalAdaptiveFoldedEigenSolver
 from firedrake.petsc import PETSc
 from firedrake.logging import RED, GREEN  # used by your later log messages
 
@@ -60,11 +61,13 @@ def log_line(msg):
 
 epsilon = 0.20   # pseudospectral level, spec(A) = the integers
 diam_tol = 0.01  # stop refining a z-cell below this diameter
-max_sweeps = 10   # max number of outer loop iterations 
+#max_sweeps = 10   # max number of outer loop iterations 
+max_sweeps = 1
 xmin, xmax, ymin, ymax = -0.5, 4.5, -1.0, 1.0 # Setting z grid bounds
-Nx, Ny = 20, 8    # initial z-grid, chosen so the cells are isotropic
+#Nx, Ny = 20, 8    # initial z-grid, chosen so the cells are isotropic
+Nx, Ny = 5, 2
 N0 = 16           # initial (coarse) interval mesh for every inner solve
-deg = 2           # Going to solve the folded problem with CG2 for both u and sigma
+#deg = 1           # Going to solve the folded problem with CG2 for both u and sigma
 
 
 # THE FOLDED POISSON PROBLEM 
@@ -352,6 +355,8 @@ def plot_progress(sweep, records, active, field_samples):
         s0 = (xmax - xmin) / Nx
         ax.set_xlim(xmin + s0/2, xmax - s0/2)
         ax.set_ylim(ymin + s0/2, ymax - s0/2)
+        # ax.set_xlim(xmin, xmax)
+        # ax.set_ylim(ymin, ymax)
         ax.set_aspect("equal")
         ax.tick_params(direction="in", which="both")
         fig.colorbar(cf, ax=ax, pad=0.02, extend="neither")
@@ -363,7 +368,7 @@ def plot_progress(sweep, records, active, field_samples):
 
 
 # Chatgpt help - save data per sweep so we can remake the plots later
-def save_outer_sweep(sweep, records, active, field_samples, counts, its_hist, dofs_hist, marked_hist, cells_hist, filename=None): 
+def save_outer_sweep(sweep, records, active, field_samples, counts, its_hist, dofs_hist, marked_hist, cells_hist, filename=None, results=()): 
 
     """
     sweep : current sweep number
@@ -406,6 +411,8 @@ def save_outer_sweep(sweep, records, active, field_samples, counts, its_hist, do
         epsilon=epsilon,
         diam_tol=diam_tol,
         spectrum=np.asarray(spec),
+        bounds=np.array([xmin, xmax, ymin, ymax]),
+        initial_outer_grid_shape=np.array([Nx, Ny]),
         completed_triangles=completed_tri,
         completed_classes=completed_cls,
         completed_phi=np.asarray([r["phi"] for r in records]),
@@ -421,7 +428,8 @@ def save_outer_sweep(sweep, records, active, field_samples, counts, its_hist, do
         final_dofs=np.asarray(dofs_hist),
         #marked_fractions=np.asarray(marked_hist),
         final_cells=np.asarray(cells_hist),
-    )
+        inner_mesh_z=np.array([r["z"] for r in results]),**{f"mesh_{i}": r["mesh_x"] for i, r in enumerate(results)}, # Access with with np.load("outer_sweep_000.npz") as data: z = data["inner_mesh_z"][0], xs = data["mesh_0"]
+        )
 
 # SELF-TEST
 ##################################################################
@@ -472,6 +480,10 @@ while len(triangles) > 0 and sweep < max_sweeps: # while we have unclassified tr
 
     local_results = []
 
+    # I want lots of plots!
+    plot_dir = Path(OUT) / "solutions" / f"sweep_{sweep:03d}"
+    plot_dir.mkdir(parents=True, exist_ok=True)
+
     for k in range(RANK, len(triangles), NPROCS):
 
         zK = barycentres[k]
@@ -479,6 +491,24 @@ while len(triangles) > 0 and sweep < max_sweeps: # while we have unclassified tr
 
         phi, corr, eta, solver, status = dwr_solve(zK, hK)
         final_mesh = solver.problem.output_space.mesh().unique()
+
+        # Save a plot for z
+        lam, uh = solver.get_eigenpair()
+        # Evaluate the final Hermite eigenfunction along the interval.
+        xs = np.sort(final_mesh.coordinates.dat.data_ro.real.ravel())
+        x = np.linspace(xs[0], xs[-1], 1000)
+        u = PointEvaluator(final_mesh, x[:, None]).evaluate(uh).ravel()
+        # Actual plot
+        fig, ax = plt.subplots(figsize=(8, 3))
+        ax.plot(x, u.real, label=r"$\mathrm{Re}\,u_h(x)$")
+        ax.plot(xs, np.zeros_like(xs), "k|-", markersize=10, label="Mesh vertices")
+        ax.set_xlabel("x")
+        z_label = f"z_({zK.real:.3f}{zK.imag:+.3f}j)"
+        ax.set_title(f"{z_label}, {len(xs) - 1} cells")
+        ax.legend()
+        fig.tight_layout()
+        fig.savefig(plot_dir / f"{z_label}_cell_{k:05d}.png", dpi=150)
+        plt.close(fig)
 
 
         # # check if we hit maxits
@@ -489,6 +519,8 @@ while len(triangles) > 0 and sweep < max_sweeps: # while we have unclassified tr
         # Save results for rank
         local_results.append({
             "cell": int(k),
+            "z": complex(zK),
+            "mesh_x": np.sort(final_mesh.coordinates.dat.data_ro.real.ravel()),
             "phi": float(np.real(phi)),
             "corr": float(np.real(corr)),
             "eta": float(np.real(eta)),
@@ -625,7 +657,7 @@ while len(triangles) > 0 and sweep < max_sweeps: # while we have unclassified tr
         # New triangle list
         triangles = np.asarray(new_triangles, dtype=complex)
         # Rank 0 alone writes logs, plots, and snapshots
-        save_outer_sweep(sweep, records, triangles, field_samples, counts, its_hist, dofs_hist, marked_hist, cells_hist)
+        save_outer_sweep(sweep, records, triangles, field_samples, counts, its_hist, dofs_hist, marked_hist, cells_hist, results = results)
         plot_progress(sweep, records, triangles, field_samples)
 
     else:
@@ -637,6 +669,8 @@ while len(triangles) > 0 and sweep < max_sweeps: # while we have unclassified tr
     sweep += 1
 
 # If we reached max sweeps and still have triangles left, classify them as contour (yikes)
+# Maybe there is something else I should colour them? Or leave them active? 
+
 # We hit max sweeps
 if RANK==0 and len(triangles):
 
@@ -730,8 +764,7 @@ if RANK == 0:
     ax.tick_params(direction="in", which="both")
     cbar = fig.colorbar(cf, ax=ax, pad=0.02, extend="neither")
     cbar.set_label(r"$\sigma_{\min}(A - z)$")
-    ax.set_title(r"Dirac splitting of $-\mathrm{d}^2/\mathrm{d}x^2$, CG$_2$, "
-                r"local DWR adaptivity", fontsize=10)
+    ax.set_title(r"Dirichlet Laplacian on $(0, \pi)$ with cubic Hermite elements, and local $C^1$ adaptivity.", fontsize=10)
     for ext in ("png", "pdf"):
         fig.savefig(f"{OUT}/pseudospectra_field.{ext}",
                     dpi=300)

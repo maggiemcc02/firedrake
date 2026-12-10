@@ -11,10 +11,10 @@ from firedrake.petsc import PETSc
 from mpi4py import MPI
 
 
-Z_GRID = np.linspace(0.0, 30.0, 100)
+Z_GRID = np.linspace(0.0, 30.0, 1000)
 N_INITIAL_CELLS = 10 
 N_ADAPTS = 10
-OUTPUT_DIR = Path("smaller_mesh_folded_poisson_basic_outerloop_results_pi_interval")
+OUTPUT_DIR = Path("more_z_smaller_mesh_folded_poisson_basic_outerloop_results_pi_interval")
 
 
 class FixedCountSolver(GoalAdaptiveFoldedEigenSolver):

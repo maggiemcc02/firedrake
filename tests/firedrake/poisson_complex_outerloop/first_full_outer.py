@@ -61,8 +61,7 @@ def log_line(msg):
 
 epsilon = 0.20   # pseudospectral level, spec(A) = the integers
 diam_tol = 0.01  # stop refining a z-cell below this diameter
-#max_sweeps = 10   # max number of outer loop iterations 
-max_sweeps = 3
+max_sweeps = 10   # max number of outer loop iterations  
 xmin, xmax, ymin, ymax = -0.5, 4.5, -1.0, 1.0 # Setting z grid bounds
 #Nx, Ny = 20, 8    # initial z-grid, chosen so the cells are isotropic
 Nx, Ny = 5, 2
